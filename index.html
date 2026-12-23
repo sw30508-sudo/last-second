@@ -43496,7 +43496,6 @@ var World = class {
 	shell = new Case3D();
 	game = null;
 	focus = null;
-	torch = false;
 	boot = 0;
 	touched = 0;
 	nudge = null;
@@ -43515,7 +43514,6 @@ var World = class {
 	key;
 	hemi;
 	spots = {};
-	torchL;
 	ray = new Raycaster();
 	root = null;
 	time = 0;
@@ -43525,10 +43523,6 @@ var World = class {
 	grab = null;
 	pinch = 0;
 	mid = {
-		x: 0,
-		y: 0
-	};
-	hover = {
 		x: 0,
 		y: 0
 	};
@@ -43601,8 +43595,6 @@ var World = class {
 			s.add(l, l.target);
 			this.spots[m] = l;
 		}
-		this.torchL = new SpotLight(0xfff4e0, 0, 120, .16, .6, 1.1);
-		s.add(this.torchL, this.torchL.target);
 		s.add(this.shell.g);
 		this.rig.snap();
 		this.bind();
@@ -43777,13 +43769,6 @@ var World = class {
 		const txt = String(Math.floor(s / 60)).padStart(2, "0") + String(s % 60).padStart(2, "0"), show = this.boot > 1.55;
 		this.core.setTime(show ? txt : "    ", show && (g.phase !== "playing" || g.elapsed % 1 < .5));
 		this.core.glow.intensity = show ? 26 : 0;
-		this.torchL.intensity = this.torch ? 900 : 0;
-		if (this.torch) {
-			const c = this.rig.cam;
-			this.torchL.position.copy(c.position);
-			this.ray.setFromCamera(this.ndc(this.hover.x, this.hover.y), c);
-			this.ray.ray.at(60, this.torchL.target.position);
-		}
 		this.rig.update(dt, 0);
 	}
 	render() {
@@ -44064,10 +44049,6 @@ var World = class {
 				el.setPointerCapture(e.pointerId);
 			} catch {}
 			this.ptr.set(e.pointerId, e);
-			this.hover = {
-				x: e.clientX,
-				y: e.clientY
-			};
 			if (this.ptr.size === 2) {
 				this.drop();
 				this.down = null;
@@ -44086,10 +44067,6 @@ var World = class {
 			};
 		};
 		el.onpointermove = (e) => {
-			this.hover = {
-				x: e.clientX,
-				y: e.clientY
-			};
 			const prev = this.ptr.get(e.pointerId);
 			if (!prev) {
 				if (e.pointerType === "mouse" && !this.paused) {
@@ -44193,11 +44170,10 @@ function WorkerWrapper(options) {
 // src/main.ts
 var $ = (s) => document.querySelector(s);
 var ic = (d) => `<svg viewBox="0 0 24 24" aria-hidden="true">${d}</svg>`;
-$("#ui").innerHTML = `<time id="countdown" hidden></time><div id="mission"><button id="levels" aria-haspopup="dialog">STAGE</button><div id="route" hidden></div></div>
+$("#ui").innerHTML = `<div id="mission"><button id="levels" aria-haspopup="dialog">STAGE</button><div id="route" hidden></div></div>
 <dialog id="picker" aria-label="스테이지 선택"><header>스테이지 선택<button id="exitPicker" aria-label="닫기">×</button></header><section id="choices"></section><footer><button id="restart">현재 판 다시 시작</button><button id="free">자유 플레이</button></footer></dialog>
 <div class="top">
 <button id="hint" aria-label="힌트" aria-pressed="false">${ic("<path d=\"M9 18h6M10 21h4M12 3a6 6 0 0 0-3.6 10.8c.7.6 1.1 1.3 1.1 2.2h5c0-.9.4-1.6 1.1-2.2A6 6 0 0 0 12 3Z\"/>")}</button>
-<button id="torch" aria-label="손전등" aria-pressed="false">${ic("<path d=\"M7 3h10l-1 5-2 2v10a1 1 0 0 1-1 1h-2a1 1 0 0 1-1-1V10L8 8 7 3ZM8 8h8M12 13v2\"/>")}</button>
 <button id="pause" aria-label="일시정지">${ic("<path d=\"M9 5v14M15 5v14\"/>")}</button>
 <button id="menu" aria-label="설정" aria-expanded="false">${ic("<path d=\"M4 7h9M17 7h3M4 17h3M11 17h9\"/><circle cx=\"15\" cy=\"7\" r=\"2\"/><circle cx=\"9\" cy=\"17\" r=\"2\"/>")}</button></div>
 <p id="tip" role="status" hidden></p><button id="stop" hidden>일시정지. 눌러서 계속하기</button>
@@ -44283,10 +44259,6 @@ function objective(g){
  return missions[g.stage-1]?.[2]||'';
 }
 function updateBadge(g){
- const timer=$('#countdown'), stamp=clock(g.timeLeft);
- if(timer.textContent!==stamp)timer.textContent=stamp;
- timer.classList.toggle('urgent',g.timeLeft<=30);
- timer.hidden=g.phase!=='playing';
  const n=g.stage, m=goalOf(g);
  const label=n?'STAGE '+num(n)+'　'+titleOf(n):'FREE　자유 플레이';
  const txt=label+'  ⌄';
@@ -44458,10 +44430,6 @@ $("#hint").onclick = () => {
 	showHint(!hinting);
 	if (game && game.phase === "playing") guide(game);
 };
-$("#torch").onclick = () => {
-	world.torch = !world.torch;
-	$("#torch").setAttribute("aria-pressed", String(world.torch));
-};
 $("#start").onclick = () => {
 	world.autoOpen = true;
 	$("#start").hidden = true;
@@ -44572,10 +44540,7 @@ button,input,select{font:inherit}
 #stop{position:fixed;inset:0;z-index:1;background:rgba(5,6,7,.78);display:grid;place-items:center;font-size:20px;border:0;color:var(--ink);width:100%;cursor:pointer}
 :focus-visible{outline:2px solid #ffcf7a;outline-offset:2px}
 @media(prefers-reduced-motion:reduce){#end{animation:none}}
-#countdown{position:fixed;top:calc(8px + env(safe-area-inset-top));left:50%;transform:translateX(-50%);background:#0b1012e8;color:#ffda9c;padding:9px 16px;font:600 23px/26px ui-monospace,monospace;letter-spacing:.06em;z-index:1;pointer-events:none}
-#countdown.urgent{color:#fff;background:#a01c12}
 #choices .limit{float:right;color:#ffcb7c;font:14px monospace}
-@media(max-width:620px){#countdown{top:calc(56px + env(safe-area-inset-top));right:10px;left:auto;transform:none;font-size:18px;padding:2px 10px}}
 #mission{position:fixed;top:calc(8px + env(safe-area-inset-top));left:10px;z-index:2;pointer-events:none}
 #levels,#route{background:rgba(11,15,16,.86);color:#ffdaa0;letter-spacing:.05em;font-size:13px;padding:0 15px;border:0}
 #levels{cursor:pointer;pointer-events:auto;height:44px;font-weight:650;border-left:3px solid #eba342}
@@ -44595,7 +44560,7 @@ button,input,select{font:inherit}
 #end{z-index:4;text-align:center}
 #end #fresh{background:#ffcb7c}
 #end #again{background:transparent;color:#eee;border:1px solid #ffffff70}
-@media(max-width:560px){#levels{font-size:11px;letter-spacing:0;padding:0 6px;max-width:calc(100vw - 208px)}#route{font-size:10px;padding:3px 5px;max-width:150px}#tip{font-size:14px}#tip span{font-size:12px}}
+@media(max-width:560px){#levels{font-size:11px;letter-spacing:0;padding:0 6px;max-width:calc(100vw - 162px)}#route{font-size:10px;padding:3px 5px;max-width:150px}#tip{font-size:14px}#tip span{font-size:12px}}
 </style>
 </head>
 <body>
