@@ -41539,12 +41539,19 @@ var A0 = -1.32;
 var HX = -3.75;
 var CZ = 2.9;
 // Alarm timebase is the game clock, including time lost to incorrect entries.
+// Audio and the physical light share a game-clock phase. No free-running interval timers.
+function alarmBeatLS(left){
+ if(left==null||left<=0||left>30.000001)return -1;
+ const t=left>10.000001?(30-left)*.5:
+         left>3.000001?10+(10-left)*2:24+(3-left)*(8/3);
+ return Math.max(0,t+1e-6)
+}
 function alarmLevelLS(left,playing,reduced){
- if(!playing||left==null||left<=0||left>30.000001)return 0;
- if(reduced)return left<=10?.97:.75;
- const cycles=(30-left)+Math.max(0,10-left);
- const wave=.5+.5*Math.cos(2*Math.PI*cycles);
- return .16+.84*wave*wave
+ const beat=alarmBeatLS(left);
+ if(!playing||beat<0)return 0;
+ if(reduced)return beat>=24?1:beat>=10?.91:.72;
+ const x=beat%1,wave=.5+.5*Math.cos(2*Math.PI*x);
+ return beat<10?.11+.89*wave*wave:.23+.77*wave
 }
 class AlarmLS{
  constructor(parent,kit){
@@ -45216,7 +45223,7 @@ var World = class {
             }
 		}
 		if(this.blast){
-          this.blast.step(dt);
+          if(!g.waitFilm)this.blast.step(dt);
           if(!this.blast.done&&this.blast.t>=this.blast.duration){this.blast.done=true;finish(g)}
           return
         }
@@ -45675,12 +45682,281 @@ function WorkerWrapper(options) {
 		return new Worker("data:text/javascript;charset=utf-8," + encodeURIComponent(jsContent), { name: options?.name });
 	}
 }
+// One short stereo print per shot. All timing is relative to the first flash.
+function scheduleFilmBlast(a,stage,duration,at){
+ const {ctx,bus,noise,rand}=a, sr=24000, tau=2*Math.PI, n=Math.max(1,Math.ceil(duration*sr));
+ const buffer=ctx.createBuffer(2,n,sr),L=buffer.getChannelData(0),R=buffer.getChannelData(1);
+ const white=noise.getChannelData(0),pick=(x,y)=>x+(y-x)*rand(),pos=t=>Math.max(0,Math.round(t*sr));
+ const tall=stage>=8, mid=stage>=4, mass=Math.max(0,Math.min(1,(stage-1)/9));
+ const squeeze=Math.min(1,duration/(tall?6.1:mid?4:3.3));
+ const start=(tall?2.45:mid?1.38:.88)*squeeze;
+ const end=Math.min(duration*.83,(tall?4.95:mid?3.05:2.42)*squeeze),span=end-start;
+ // Two cascaded poles. Approximate RMS compensation lets the low band carry the weight.
+ function burst(t,len,amp,hz,pan,rise=.004,decay=5){
+  const k=1-Math.exp(-tau*hz/sr), scale=amp*Math.sqrt(3*(2-k)**3/(k*(1+(1-k)**2)));
+  const l=scale*Math.sqrt(1-pan), r=scale*Math.sqrt(1+pan), count=Math.min(n-pos(t),pos(len));
+  let a1=0,b1=0,s=1,q=0,j=rand()*white.length|0;
+  const fall=Math.exp(-decay/(sr*len)),attack=1/(sr*rise),tail=1/Math.max(1,count*.2);
+  for(let i=0,h=pos(t);i<count;i++,h++){
+   a1+=k*(white[j++]-a1);if(j>=white.length)j=0;
+   b1+=k*(a1-b1);q=Math.min(1,q+attack);
+   const v=b1*q*s*Math.min(1,(count-i)*tail);
+   L[h]+=v*l;R[h]+=v*r;s*=fall;
+  }
+ }
+ // Damped modes with independently bending pitch for the air thump, metal and glass.
+ function mode(t,len,gain,hz,top,pan,attack=.001,bend=.023,decay=5.5){
+  const l=gain*Math.sqrt(1-pan),r=gain*Math.sqrt(1+pan),count=Math.min(n-pos(t),pos(len));
+  const f=tau*hz/sr,glide=Math.exp(-1/(bend*sr)),damp=Math.exp(-decay/(sr*len));
+  let offset=(top-hz)*tau/sr,phase=0,env=1;
+  for(let i=0,h=pos(t);i<count;i++,h++){
+   const y=Math.sin(phase)*env*Math.min(1,i/(sr*attack),(count-i)/Math.max(1,.1*count));
+   L[h]+=y*l;R[h]+=y*r;env*=damp;phase+=f+offset;offset*=glide;
+  }
+ }
+ // Initial dry crack, hot tearing air, chest band and a much slower pressure front.
+ burst(0,.105,.134,5100,0,.00065,5.2);
+ burst(.002,.33,.166,930,0,.003,5.6);
+ mode(.003,.46,.27,69,236,0,.003,.021);
+ mode(.009,1.23,.39,38-mass*6,96,0,.008,.051,5.2);
+ burst(.011,1.12,.174,137,0,.009,4.6);
+ burst(.035,1.9,.109,64,0,.049,4.5);
+ for(const side of [-1,1]){
+  burst(.012,1.02,.062,620,.77*side,.017);
+  burst(.066,1.68,.074,198,.64*side,.071);
+  burst(.094,2.34,.035,1510,.83*side,.19,5.8);
+  const dt=pick(.115,.195)+mass*.096;
+  burst(dt,1.14,.063,284,side*.71,.031);
+  burst(dt+.014,.376,.032,1260,side*.67,.013);
+ }
+ // Façade fragments, pitched independently, scatter and settle in two waves.
+ for(let i=0;i<40+stage*3;i++){
+  const t=i%3===0?start+rand()*span:.074+rand()**2*(.68+mass*.86);
+  const p=pick(-.93,.93),freq=pick(1300,5140),g=pick(.004,.017)*(i%3===0?.68:1);
+  burst(t,.04,g*1.5,4700,p,.0005);
+  mode(t,pick(.038,.21),g,freq,freq*1.018,p);
+  mode(t+.001,.041,.51*g,freq*1.82,freq*1.83,p);
+ }
+ // Torsion builds into a cascade. Each chunk has a contact transient and a separate low tail.
+ const twist=start*.48;
+ for(let i=0;i<(tall?4:2);i++){
+  const t=twist+i*span*.23,f=pick(102,158)-mass*43,p=pick(-.7,.7);
+  for(const mult of [1,1.47,2.86,4.07]){
+   const len=(.58+.87*mass)*squeeze;
+   mode(t+pick(0,.04),len,.045/Math.sqrt(mult),f*mult,f*mult*pick(1.25,1.62),p,len*.22,len*.44,2.9);
+  }
+  burst(t,1.17*squeeze,.049,370,p,.143,3.4);
+ }
+ const impacts=7+stage;
+ for(let i=0;i<impacts;i++){
+  const u=(i===0||i===impacts-1)?i/(impacts-1):rand()**.77,t=start+span*u;
+  const p=pick(-.64,.64),g=i===impacts-1?1.28:(i%4===0?.91:pick(.13,.58));
+  burst(t,.147,.039*g,1770,p,.0038);
+  burst(t,.64,.086*g,188,p*.7,.015);
+  mode(t,.68,.12*g,pick(39,68),pick(88,145),p*.34,.006,.045);
+ }
+ for(const side of [-1,1]){
+  burst(start*.65,duration-start*.65,.087,118,.72*side,span*.56,1.49);
+  burst(start,duration-start,.056,456,.68*side,span*.62,1.87);
+  burst(end-.12,duration-end+.12,.046,940,.82*side,.17,3.8);
+ }
+ for(let i=0;i<81;i++){
+  const t=pick(start*.92,duration-.024),p=pick(-.95,.95),f=pick(176,1270);
+  const g=pick(.006,.027)*(t>end?.65:1);
+  burst(t,pick(.028,.14),g,2330,p,.0017);
+  mode(t,pick(.042,.13),g,f,f*1.13,p);
+ }
+ // Cross-fed diffuse reflections, restricted low end, and a soft transient knee.
+ const x=pos(.083+mass*.048),y=pos(.121+mass*.067),z=pos(.041),w=pos(.057);
+ let l=0,r=0,lo=0,ro=0,peak=0;
+ const hp=1-Math.exp(-tau*28/sr);
+ for(let i=0;i<n;i++){
+  l+=.36*((i>x?.28*R[i-x]+.19*L[i-z]:0)-l);
+  r+=.36*((i>y?.25*L[i-y]+.21*R[i-w]:0)-r);
+  let a=L[i]+l,b=R[i]+r;
+  lo+=hp*(a-lo);ro+=hp*(b-ro);a-=lo;b-=ro;
+  const gain=Math.min(1,(n-i)/(.28*sr))/Math.sqrt(1+1.6*Math.max(a*a,b*b));
+  L[i]=a*gain;R[i]=b*gain;peak=Math.max(peak,Math.abs(L[i]),Math.abs(R[i]));
+ }
+ const trim=.91/Math.max(.5,peak);
+ for(let i=0;i<n;i++){L[i]*=trim;R[i]*=trim}
+ const source=ctx.createBufferSource();source.buffer=buffer;source.connect(bus);
+ source.onended=()=>source.disconnect();
+ source.start(at);
+ return source;
+}
+
+// One AudioContext, a new mix bus per attempt, no external samples.
+class CaseSound {
+ constructor(){
+  this.enabled=true;
+  try{this.enabled=localStorage.getItem('lastsecond.mute')!=='1'}catch{}
+  this.button=$('#speaker');this.update();
+  const wake=e=>{if(this.enabled&&!this.button.contains(e.target))this.unlock()};
+  for(const type of ['pointerdown','touchend','keydown','click'])document.addEventListener(type,wake,true);
+  this.button.onclick=()=>{
+   this.enabled=!this.enabled;
+   if(this.enabled)this.unlock();
+   this.update();
+   try{localStorage.setItem('lastsecond.mute',this.enabled?'0':'1')}catch{}
+   if(this.enabled)this.cue('on')
+  };
+  document.addEventListener('visibilitychange',()=>{this.update();if(!document.hidden&&this.ctx&&this.enabled)this.unlock()});
+ }
+ update(){
+  const label=this.enabled?'소리 끄기':'소리 켜기';
+  this.button.title=label;this.button.setAttribute('aria-label',label);
+  this.button.setAttribute('aria-pressed',String(this.enabled));
+  if(this.master)this.master.gain.setTargetAtTime((this.enabled&&!this.paused&&!document.hidden) ? .78 : 0,this.ctx.currentTime,.009)
+ }
+ unlock(){
+  if(!this.enabled)return;
+  try{
+   if(!this.ctx){
+    const Audio=window.AudioContext||window.webkitAudioContext;
+    if(!Audio)return;
+    const ctx=this.ctx=new Audio({latencyHint:'interactive'});
+    const limiter=ctx.createDynamicsCompressor();
+    limiter.threshold.value=-9;limiter.knee.value=7;limiter.ratio.value=7;limiter.attack.value=.002;limiter.release.value=.22;
+    this.master=ctx.createGain();this.master.connect(limiter);limiter.connect(ctx.destination);
+    this.noise=ctx.createBuffer(1,4*ctx.sampleRate,ctx.sampleRate);
+    const data=this.noise.getChannelData(0);
+    for(let i=0;i<data.length;i++)data[i]=Math.random()*2-1;
+    this.makeBus();this.update()
+   }
+   if(this.ctx.state!=='running')this.ctx.resume().catch(()=>{})
+  }catch(e){this.enabled=false;this.button.title='이 브라우저에서 소리를 시작할 수 없습니다.'}
+ }
+ makeBus(){
+  if(!this.ctx)return;
+  const old=this.bus;
+  if(old){
+   old.gain.setTargetAtTime(0,this.ctx.currentTime,.008);
+   setTimeout(()=>old.disconnect(),90)
+  }
+  this.bus=this.ctx.createGain();this.bus.connect(this.master)
+ }
+ reset(){
+  this.prev=null;this.makeBus();this.shot=false;
+  if(this.blast){try{this.blast.stop()}catch{}this.blast=null}
+  this.lastClack=-1;
+ }
+ // A short pitched transient plus filtered noise is used for mechanical contacts.
+ cue(id,value=0){
+  const c=this.ctx;
+  if(!c||!this.enabled||this.paused||document.hidden||!this.bus)return;
+  const start=c.currentTime+.005;
+  const note=(freq,end,duration,peak,delay=0,wave='sine',attack=.003)=>{
+   const t=start+delay,g=c.createGain(),o=c.createOscillator();
+   o.type=wave;o.frequency.setValueAtTime(freq,t);o.frequency.exponentialRampToValueAtTime(end,t+duration);
+   g.gain.setValueAtTime(0,t);g.gain.linearRampToValueAtTime(peak,t+attack);g.gain.exponentialRampToValueAtTime(.00001,t+duration);
+   o.connect(g);g.connect(this.bus);o.start(t);o.stop(t+duration+.01)
+  };
+  const grit=(freq,stop,duration,peak,delay=0,Q=1.2)=>{
+   const t=start+delay,b=c.createBufferSource(),filter=c.createBiquadFilter(),g=c.createGain();
+   b.buffer=this.noise;filter.type='bandpass';filter.Q.value=Q;
+   filter.frequency.setValueAtTime(freq,t);filter.frequency.exponentialRampToValueAtTime(stop,t+duration);
+   g.gain.setValueAtTime(0,t);g.gain.linearRampToValueAtTime(peak,t+.003);g.gain.exponentialRampToValueAtTime(.00001,t+duration);
+   b.connect(filter);filter.connect(g);g.connect(this.bus);b.start(t,Math.random()*2,duration)
+  };
+  const clack=(pitch=1,delay=0,level=1)=>{
+   grit(3400*pitch,950*pitch,.082,.32*level,delay);
+   note(540*pitch,195*pitch,.062,.15*level,delay,'triangle');
+   note(1470*pitch,1330*pitch,.104,.033*level,delay+.003);
+   note(194*pitch,96*pitch,.118,.1*level,delay+.004)
+  };
+  const ping=(hz,delay=0,len=.23,v=.11)=>{
+   note(hz,hz,len,v,delay,'sine',.007);note(hz*2.01,hz*1.997,len*.56,v*.132,delay,'sine',.004)
+  };
+  switch(id){
+   case 'on':ping(784);ping(1175,.08,.22,.075);break;
+   case 'start':clack(.76);grit(490,110,.38,.33);break;
+   case 'latch':clack(1.24);clack(.65,.058);grit(1120,220,.27,.38,.018);break;
+   case 'lid':grit(360,1350,.81,.29);note(213,350,.46,.039,0,'triangle',.08);break;
+   case 'open':clack(.48);grit(230,90,.39,.48);note(93,49,.42,.215);break;
+   case 'boot':ping(523,0,.26,.074);ping(784,.1,.22,.084);break;
+   case 'button':clack(1.48,0,.52);break;
+   case 'uv':clack(1.28);note(value?637:1390,value?1490:555,.2,.061,.028);break;
+   case 'pulse':ping(329.63*Math.pow(2,[0,2,4,5,7,9,11,12,14][value]/12),0,.32,.14);break;
+   case 'knob':case 'click':
+    if(start-this.lastClack<(id==='knob'?.052:.034))return;
+    this.lastClack=start;clack((id==='knob'?1.74:.86)+Math.random()*.09,0,id==='knob'?.36:.82);break;
+   case 'plug':clack(.72);clack(1.55,.037,.68);note(340,144,.13,.13);break;
+   case 'unplug':grit(900,3400,.14,.34);clack(1.27,.019,.74);break;
+   case 'lever':clack(.64);grit(510,205,.27,.38);break;
+   case 'bad':case 'waveReject':case 'refuse':note(186,125,.32,.118,0,'triangle');note(167,99,.26,.088,.128,'triangle');break;
+   case 'solved':clack(.83);ping(659,.048,.32,.106);ping(988,.154,.46,.093);break;
+   case 'success':clack(.5);[330,494,659,831,988].forEach((v,i)=>ping(v,.14+.114*i,.89,.122));break;
+   case 'alarm':{
+    if(value<10){ping(740,0,.34,.122);break}
+    const final=value>=24;
+    const root=final?1319:1109;
+    ping(root,0,final?.095:.115,.132);
+    ping(root*(final?1.26:1.19),final?.096:.123,final?.115:.136,.14);
+    note(final?278:220,146,.115,.068,0,'triangle');
+    break
+   }
+   case 'tick':grit(4260,2400,.048,.057);note(1720,1240,.036,.022);break;
+   case 'outside':grit(130,73,1.68,.71,0,.62);note(86,38,1.57,.09,0,'sine',.57);break
+  }
+ }
+ frame(g,w){
+  const paused=w.paused;
+  if(this.paused!==paused){this.paused=paused;this.update()}
+  if(paused||g.waitFilm)return;
+  if(w.blast){
+   const b=w.blast,ignition=b.low?.43:1.25;
+   if(!this.shot&&this.ctx&&b.t>=ignition-.20){
+    this.shot=true;
+    if(b.t<ignition+.16){
+     const rand=makeRng('SFX'+g.stage).next;
+     try{this.blast=scheduleFilmBlast({ctx:this.ctx,bus:this.bus,noise:this.noise,rand},g.stage||5,b.duration-ignition,this.ctx.currentTime+Math.max(.005,ignition-b.t))}
+     catch(e){console.warn('Cinematic audio unavailable',e)}
+    }
+   }
+   return
+  }
+  if(g.phase!=='playing')return;
+  const a=g.lock,left=g.timeLeft,box=w.box;
+  const now={
+   latch:box.latch.filter(x=>x>=.84).length,lid:box.lid>.18,open:box.opened,live:w.live,
+   knob:Math.round(g.knobs.a*24)+Math.round(g.knobs.f*24)+Math.round(g.knobs.p*24),
+   glyph:g.glyph,cover:g.cover>.17,lever:g.lever>.26,uv:!!a?.uv,
+   pulse:a?.pulse??-1,err:a?.errors,seq:a?.seq.length,mask:a?.mask,hist:a?.history.length,play:a?.playAt,
+   second:left==null?null:Math.ceil(left-1e-6),beat:Math.floor(alarmBeatLS(left))
+  };
+  const p=this.prev;this.prev=now;
+  if(!p)return;
+  if(now.latch!==p.latch)this.cue('latch');
+  if(now.lid&&!p.lid)this.cue('lid');
+  if(now.open&&!p.open)this.cue('open');
+  if(now.live&&!p.live)this.cue('boot');
+  if(!w.live)return;
+  if(now.knob!==p.knob)this.cue('knob');
+  if(now.glyph!==p.glyph)this.cue('button');
+  if(now.cover!==p.cover||now.lever!==p.lever)this.cue('lever');
+  if(now.uv!==p.uv)this.cue('uv',now.uv);
+  if(a){
+   if(now.err!==p.err)this.cue('bad');
+   else if(now.seq!==p.seq||now.mask!==p.mask||now.hist!==p.hist||now.play!==p.play)this.cue('button');
+   if(now.pulse>=0&&now.pulse!==p.pulse)this.cue('pulse',now.pulse)
+  }
+  if(left>0){
+   if(now.beat>=0){
+    if(p.beat!==now.beat)this.cue('alarm',now.beat)
+   }else if(p.second!==now.second)this.cue('tick')
+  }
+ }
+}
+
 // src/main.ts
 var $ = (s) => document.querySelector(s);
 var ic = (d) => `<svg viewBox="0 0 24 24" aria-hidden="true">${d}</svg>`;
 $("#ui").innerHTML = `<div id="lastAlarm" aria-hidden="true"></div><div id="mission"><button id="levels" aria-haspopup="dialog">STAGE</button><div id="route" hidden></div></div>
 <dialog id="picker" aria-label="스테이지 선택"><header>스테이지 선택<button id="exitPicker" aria-label="닫기">×</button></header><section id="choices"></section><footer><button id="restart">현재 판 다시 시작</button><button id="free">자유 플레이</button></footer></dialog>
+<button id="playShot" hidden>연출 재생</button>
 <div class="top">
+<button id="speaker" aria-label="소리 끄기" aria-pressed="true"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 9h4l5-4v14l-5-4H3z"/><path class="waves" d="M15.5 8.7a5 5 0 0 1 0 6.6M18.3 5.6a9 9 0 0 1 0 12.8"/><path class="mute" d="m16 9 6 6m0-6-6 6"/></svg></button>
 <button id="hint" aria-label="힌트" aria-pressed="false">${ic("<path d=\"M9 18h6M10 21h4M12 3a6 6 0 0 0-3.6 10.8c.7.6 1.1 1.3 1.1 2.2h5c0-.9.4-1.6 1.1-2.2A6 6 0 0 0 12 3Z\"/>")}</button>
 <button id="pause" aria-label="일시정지">${ic("<path d=\"M9 5v14M15 5v14\"/>")}</button>
 <button id="menu" aria-label="설정" aria-expanded="false">${ic("<path d=\"M4 7h9M17 7h3M4 17h3M11 17h9\"/><circle cx=\"15\" cy=\"7\" r=\"2\"/><circle cx=\"9\" cy=\"17\" r=\"2\"/>")}</button></div>
@@ -45689,6 +45965,12 @@ $("#ui").innerHTML = `<div id="lastAlarm" aria-hidden="true"></div><div id="miss
 <div id="set" hidden><label>자유 플레이 난이도<select id="diff"><option value="normal">NORMAL, 5분</option><option value="hard">HARD, 4분</option><option value="expert">EXPERT, 3분</option></select></label>
 <label>Seed<input type="text" id="seed" autocomplete="off" spellcheck="false"></label><div class="row"><button id="go">자유 플레이 시작</button><button id="new" class="lite">새 장치</button></div>
 <ul><li>끌기: 부품 조작, 빈 곳은 시점 회전</li><li>탭: 그 장치로 다가가기, 빈 곳을 탭하거나 ESC로 물러나기</li><li>휠, 두 손가락: 확대와 이동</li><li>밝은 장치부터 풉니다</li><li><b>케이블:</b> 색과 순서는 상관없습니다. 왼쪽에서 나온 화살표가 블록을 지나며 돌고, 오른쪽 칸에 새겨진 화살표와 같아지면 됩니다</li><li><b>파형:</b> 단서 문양으로 스위치를 밀고, 노브로 얇은 선을 굵은 선에 겹칩니다</li><li><b>다이얼:</b> 홈의 흰 화살을 위의 흰 삼각형에 맞춥니다. 사이의 화살표가 가리키는 이웃은 같이 돕니다</li></ul></div>`;
+const sfx=new CaseSound();
+$("#playShot").onclick=()=>{
+ if(!game?.waitFilm)return;
+ game.waitFilm=false;$("#playShot").hidden=true;
+ sfx.cue('outside')
+};
 var worker = new WorkerWrapper();
 var waits = /* @__PURE__ */ new Map();
 var rid = 0;
@@ -45809,7 +46091,9 @@ async function start(seed,diff,keepOpen=world.box.opened,stage=0){
 	diffEl.value = diff==='intro'?'normal':diff;
 	const puzzle=stage && stage<=10 ? structuredClone(lessons[stage-1]) : (await make(seed,diff)).puzzle;
 	if (my !== run) return;
-	game = new Game(puzzle, true);
+	sfx.reset();
+    $("#playShot").hidden=true;
+    game = new Game(puzzle, true);
     game.stage=stage;
     if(stage&&!previewing)remember(stage);
     $("#start").textContent=stage===1?"빠른 연습 시작":stage?"STAGE "+num(stage)+" 시작":"START";
@@ -45956,6 +46240,7 @@ $("#hint").onclick = () => {
 };
 $("#skipIntro").onclick=()=>{drawer(false);playStage(2);if(!world.box.opened)world.autoOpen=true};
 $("#start").onclick = () => {
+    sfx.cue("start");
 	world.autoOpen = true;
 	$("#start").hidden = true;
 };
@@ -45985,6 +46270,11 @@ T.frame = (dt, draw = true) => {
 	if (!game) return;
 	const t = game.timeLeft;
 	world.step(dt);
+    sfx.frame(game,world);
+    for(const e of game.events){
+     if(e.t==="fail"){if(!game.waitFilm)sfx.cue("outside")}
+     else sfx.cue(e.t)
+    }
     updateBadge(game);
 	for (const e of game.events.splice(0)) if (e.t === "solved") {
 		if(game.p.lesson){
@@ -46038,11 +46328,13 @@ var boot = async () => {
  if(new URLSearchParams(location.search).get('warning')==='1'){
   previewing=true;await playStage(1);previewing=false;
   game.timeLeft=32;game.focusedOnce=true;game.warningPreview=true;
-  world.autoOpen=true;return
+  $("#start").textContent="경고음 미리보기";return
  }
  if(!Number.isInteger(stage)||stage<1||stage>10)return playStage(saved);
  await filmPlateReady;
  previewing=true;await playStage(stage);previewing=false;
+ game.waitFilm=true;
+ $("#playShot").hidden=false;
  game.tick(game.timeLeft+.01);
 };
 if (hot?.ready) hot.ready(boot);
@@ -46071,7 +46363,15 @@ button,input,select{font:inherit}
 #set .ck{display:flex;align-items:center;gap:8px;min-height:40px;margin:0}#set .ck input{width:18px;height:18px}
 #end{position:fixed;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:18px;z-index:1;background:rgba(5,6,7,.62);animation:in .8s both}
 #lastAlarm{pointer-events:none;position:fixed;inset:0;opacity:0;z-index:1;background:radial-gradient(ellipse 40% 20% at 50% -4%,rgba(255,32,10,.65) 0%,rgba(253,9,0,.24) 31%,transparent 85%),radial-gradient(ellipse 12% 1.7% at 50% 0%,rgba(255,74,36,.81),transparent)}
-#ui.exterior::before{content:"";position:fixed;inset:0;pointer-events:none;background:radial-gradient(ellipse at 50% 52%,transparent 32%,rgba(3,7,15,.31)),linear-gradient(to bottom,black 3%,transparent 3.1%,transparent 96.9%,black 97%)}#ui.exterior>:not(#end):not(dialog){display:none!important}#end.fail{background:linear-gradient(#03060c66,#050607b8);color:#ffe4ce;text-shadow:0 2px 12px #000}#end strong{font-size:26px;font-weight:600}#end div{display:flex;gap:10px}#end button{background:var(--paper);color:var(--type)}
+#ui.exterior::before{content:"";position:fixed;inset:0;pointer-events:none;background:radial-gradient(ellipse at 50% 52%,transparent 32%,rgba(3,7,15,.31)),linear-gradient(to bottom,black 3%,transparent 3.1%,transparent 96.9%,black 97%)}#ui.exterior>:not(#end):not(dialog):not(#playShot):not(.top){display:none!important}
+#ui.exterior .top button:not(#speaker){display:none}
+#speaker[aria-pressed=true] .mute,#speaker[aria-pressed=false] .waves{display:none}
+#speaker[aria-pressed=false]{color:#ffcd8a;opacity:1}
+#playShot{position:fixed;bottom:10%;left:50%;transform:translateX(-50%);border:1px solid #ffdc9c80;color:#ffe6b9;background:#0b1015de;min-height:50px;padding:0 28px;display:flex;align-items:center;gap:13px;cursor:pointer;font-size:16px;font-weight:650;z-index:3;white-space:nowrap}
+#playShot:before{content:"";border-left:11px solid currentColor;border-top:7px solid transparent;border-bottom:7px solid transparent}
+#playShot:hover{background:#151923;color:#fff}
+#ui:has(#end:not([hidden])) .top{display:none}
+#end.fail{background:linear-gradient(#03060c66,#050607b8);color:#ffe4ce;text-shadow:0 2px 12px #000}#end strong{font-size:26px;font-weight:600}#end div{display:flex;gap:10px}#end button{background:var(--paper);color:var(--type)}
 @keyframes in{from{opacity:0}}
 #start{position:fixed;left:50%;bottom:calc(9vh + env(safe-area-inset-bottom));transform:translateX(-50%);min-height:60px;padding:0 46px;border:0;background:#dedbd0;color:#1d1f1e;font-size:22px;font-weight:600;letter-spacing:.06em;cursor:pointer;z-index:2}
 #skipIntro{position:fixed;top:calc(58px + env(safe-area-inset-top));right:8px;min-height:40px;padding:0 12px;border:1px solid #ffffff36;color:#f6dab2;background:#101416d9;cursor:pointer;font-size:13px;z-index:1}
@@ -46099,7 +46399,8 @@ button,input,select{font:inherit}
 #end{z-index:4;text-align:center}
 #end #fresh{background:#ffcb7c}
 #end #again{background:transparent;color:#eee;border:1px solid #ffffff70}
-@media(max-width:560px){#levels{font-size:11px;letter-spacing:0;padding:0 6px;max-width:calc(100vw - 162px)}#route{font-size:10px;padding:3px 5px;max-width:150px}#tip{font-size:14px}#tip span{font-size:12px}}
+@media(max-width:560px){#levels{font-size:11px;letter-spacing:0;padding:0 6px;max-width:calc(100vw - 205px);overflow:hidden;white-space:nowrap;text-overflow:ellipsis}#route{font-size:10px;padding:3px 5px;max-width:150px}#tip{font-size:14px}#tip span{font-size:12px}}
+@media(max-width:385px){.top button{width:38px;padding:7px}#levels{max-width:calc(100vw - 182px)}}
 </style>
 </head>
 <body>
