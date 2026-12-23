@@ -43781,7 +43781,7 @@ class FieldKitLS{
  this.lamp.position.copy(this.dock);
  this.update(0)
  }
- dispose(){this.tex.dispose();this.face.material.dispose();this.violet.dispose()}
+ dispose(){$("#uvLens").hidden=true;this.tex.dispose();this.face.material.dispose();this.violet.dispose()}
  pick(ray){
  if(this.panel.visible&&ray.intersectObject(this.hit,false).length)return this.hit.userData;
  if(!this.panel.visible)return null;
@@ -43790,17 +43790,48 @@ class FieldKitLS{
  }
  point(e){
  const a=this.g.lock;
- if(!a.uv||this.w.paused)return;
- this.w.ray.setFromCamera(this.w.ndc(e.clientX,e.clientY),this.w.rig.cam);
- const p=this.w.ray.intersectObject(this.face,false)[0]?.uv;
- if(p){a.aim=[p.x,1-p.y];a.rev++}
+ if(!a?.uv||this.w.paused||this.g.phase!=='playing')return;
+ const touch=e.pointerType==='touch';
+ let uv;
+ if(touch){
+   // Offset in CSS pixels before projecting onto the real, tilted face.
+   // Include the margin below the panel in the touch area for the last row.
+   const cam=this.w.rig.cam, face=this.face;
+   const bottom=this.w.px(face.localToWorld(new Vector3(0,-6.02,0)));
+   const lift=Math.min(clamp(innerHeight*.15,54,82),Math.max(28,innerHeight-bottom.y-14));
+   this.w.ray.setFromCamera(this.w.ndc(e.clientX,e.clientY-lift),cam);
+   const ray=this.w.ray.ray.clone().applyMatrix4(face.matrixWorld.clone().invert());
+   const p=ray.intersectPlane(new Plane(new Vector3(0,0,1),0),new Vector3());
+   if(p)uv=[clamp(.5+p.x/11.75,.04,.96),clamp(.5-p.y/14.57,.05,.94)];
+   this.finger={x:e.clientX,y:e.clientY};this.loupeUntil=Infinity;
+ }else{
+   this.w.ray.setFromCamera(this.w.ndc(e.clientX,e.clientY),this.w.rig.cam);
+   const p=this.w.ray.intersectObject(this.face,false)[0]?.uv;
+   if(p)uv=[p.x,1-p.y];
+   this.finger=null;$('#uvLens').hidden=true;
+ }
+ if(uv){a.aim=uv;a.rev++}
+ }
+ magnify(a){
+  const lens=$('#uvLens');
+  if(!this.finger||!a.uv||this.w.paused||performance.now()>this.loupeUntil){lens.hidden=true;return}
+  // Same UV texture and mask as the case. No hidden clue outside the beam is shown.
+  const size=Math.min(124,Math.round(Math.min(innerWidth,innerHeight)*.31));
+  const {x,y}=this.finger;
+  const posX=x>innerWidth*.5?12:innerWidth-size-12;
+  const posY=innerHeight>=innerWidth?Math.max(60,Math.min(innerHeight-size-12,y-size-116)):Math.max(56,(innerHeight-size)*.48);
+  lens.style.cssText='left:'+posX+'px;top:'+posY+'px;width:'+size+'px;height:'+size+'px';
+  const c=lens.getContext('2d');
+  c.fillStyle='#151126';c.fillRect(0,0,256,256);
+  c.drawImage(this.ctx.canvas,a.aim[0]*1000-146,a.aim[1]*1240-146,292,292,0,0,256,256);
+  lens.hidden=false;
  }
  tap(h){
  const a=this.g.lock;
  if(this.w.paused||!this.w.live||this.g.phase!=='playing')return;
  if(h.ctl==='lamp'){
  if(!this.panel.visible)return;
- a.uv=!a.uv;a.rev++;this.w.look('X');return
+ a.uv=!a.uv;a.rev++;this.finger=null;$('#uvLens').hidden=true;this.w.look('X');return
  }
  if(this.w.focus!=='X'){this.w.look('X');return}
  if(a.uv){a.aim=[h.x/1000,h.y/1240];a.rev++;return}
@@ -43812,6 +43843,7 @@ class FieldKitLS{
  const a=this.g.lock,active=!!a&&!this.g.solved.X;
  this.panel.visible=active;this.w.dial.g.visible=!active;
  if(!a){this.lamp.position.copy(this.dock);this.lamp.rotation.y=3.01;return}const on=a.uv&&active;
+ if(!on||this.w.paused||performance.now()>this.loupeUntil)$('#uvLens').hidden=true;
  const target=this.beam.target.position.set(-13.5+(a.aim[0]-.5)*11.75,1.14,-8.1+(a.aim[1]-.5)*14.57);
  this.lamp.position.lerp(on?new Vector3(-27,5.4,-4.8):this.dock,dt?1-Math.exp(-12*dt):1);
  const dir=on?target.clone().sub(this.lamp.position).normalize():new Vector3(.13,0,-1).normalize();
@@ -43822,7 +43854,7 @@ class FieldKitLS{
  this.violet.color.set(on?0xe8d6ff:0x9863ff);
  if(!active)return;
  const id=[a.rev,a.pulse,a.busy,a.now<a.until].join(':');
- if(id===this.id)return;this.id=id;this.draw(a)
+ if(id===this.id)return;this.id=id;this.draw(a);this.magnify(a)
  }
  draw(a){
  const c=this.ctx,n=a.n,k=a.kind, amber='#ffbd60',teal='#62e5bf',white='#e4e7df',uv='#c8b2ff';
@@ -45302,7 +45334,7 @@ var World = class {
 			if (this.box.opened && this.boot < 2) this.boot = Math.min(2, this.boot + dt);
 			if (this.live){
                 if(g.p.lesson && !g.focusedOnce){g.focusedOnce=true;this.look(goalOf(g));}
-                g.tick(dt);
+                if(g.race)duelLS.tick(g,dt);else g.tick(dt);
             }
 		}
 		if(this.blast){
@@ -45636,7 +45668,7 @@ var World = class {
 		const el = this.el;
 		el.style.touchAction = "none";
 		el.onpointerdown = (e) => {
-			if (this.paused||this.blast) return;
+			if (this.paused||this.blast||this.game?.race?.self) return;
 			try {
 				el.setPointerCapture(e.pointerId);
 			} catch {}
@@ -45656,11 +45688,15 @@ var World = class {
 				e,
 				t: performance.now(),
 				hit: this.pick(e)
-			};
+   };
+   if(this.game?.lock?.uv&&this.ptr.size===1&&e.pointerType==='touch'&&this.down.hit?.ctl!=='lamp'){
+    this.field.point(e);this.down=null;
+   }
 		};
 		el.onpointermove = (e) => {
             if(this.game?.lock?.uv&&!this.game.solved.X){
-                this.field.point(e);
+                if(this.down&&Math.hypot(e.clientX-this.down.e.clientX,e.clientY-this.down.e.clientY)>6)this.down=null;
+                if(e.pointerType!=='touch'||this.ptr.has(e.pointerId)&&this.ptr.size===1&&this.down?.hit?.ctl!=='lamp')this.field.point(e);
                 if(this.ptr.has(e.pointerId)){this.ptr.set(e.pointerId,e);return}
             }
 			const prev = this.ptr.get(e.pointerId);
@@ -45709,6 +45745,7 @@ var World = class {
 		};
 		el.onpointerup = el.onpointercancel = (e) => {
 			if (!this.ptr.delete(e.pointerId)) return;
+   if(e.pointerType==='touch'&&this.game?.lock?.uv&&this.field.finger)this.field.loupeUntil=performance.now()+650;
 			this.touched = this.time;
 			el.style.cursor = "default";
 			if (this.grab) {
@@ -45729,7 +45766,7 @@ var World = class {
 			this.rig.scale(Math.exp(clamp(e.deltaY, -120, 120) * .0016));
 		}, { passive: false });
 		addEventListener("keydown", (e) => {
-			if(e.key==="Escape"&&!picker.open){if(this.game?.lock?.uv)this.field.tap({ctl:"lamp"});else this.look(null)}
+			if(e.key==="Escape"&&!picker.open&&!$("#duel").open){if(this.game?.lock?.uv)this.field.tap({ctl:"lamp"});else this.look(null)}
 		});
 		addEventListener("resize", () => this.resize());
 	}
@@ -45984,9 +46021,9 @@ class CaseSound {
   }
  }
  frame(g,w){
-  const paused=w.paused;
+  const paused=w.paused&&!(g.race?.phase==='count'||g.race?.phase==='result'&&!g.race.dead);
   if(this.paused!==paused){this.paused=paused;this.update()}
-  if(paused||g.waitFilm)return;
+  if(paused||g.waitFilm||g.race?.phase==='count')return;
   if(w.blast){
    const b=w.blast,ignition=b.low?.43:1.25;
    if(!this.shot&&this.ctx&&b.t>=ignition-.20){
@@ -46036,7 +46073,55 @@ class CaseSound {
 var $ = (s) => document.querySelector(s);
 var ic = (d) => `<svg viewBox="0 0 24 24" aria-hidden="true">${d}</svg>`;
 $("#ui").innerHTML = `<div id="lastAlarm" aria-hidden="true"></div><div id="mission"><button id="levels" aria-haspopup="dialog">STAGE</button><div id="route" hidden></div></div>
-<dialog id="picker" aria-label="스테이지 선택"><header>스테이지 선택<button id="exitPicker" aria-label="닫기">×</button></header><section id="choices"></section><footer><button id="restart">현재 판 다시 시작</button><button id="free">자유 플레이</button></footer></dialog>
+<dialog id="picker" aria-label="스테이지 선택"><header>스테이지 선택<button id="exitPicker" aria-label="닫기">×</button></header><section id="choices"></section><footer><button id="fromPicker">1:1 대전</button><button id="restart">현재 판 다시 시작</button><button id="free">자유 플레이</button></footer></dialog>
+<button id="versus" class="duelEntry"><svg viewBox="0 0 22 18" width="21" height="18" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M1.5 4H6L14 14H20m-4-4 4 4-4 4M1.5 14H6l2.3-3M13.5 5l.7-1H20m-4-4 4 4-4 4"/></svg>1:1 대전</button>
+<div id="raceHud" hidden>
+ <div class="raceRail"><b id="raceStage"></b><div id="raceMe"></div><div id="raceThem"></div></div>
+ <button id="raceQuit" aria-label="대전 기권">기권</button>
+</div>
+<dialog id="duel" aria-label="친구와 1대1 대전">
+ <div id="duelBody">
+  <header><span><i></i> LAST SECOND　/　1 VS 1</span><button id="dClose" aria-label="대전 닫기">×</button></header>
+  <div id="dLobby">
+   <h2 id="dTitle">친구와 대전</h2>
+   <p id="dIntro">같은 장치에서 먼저 해제 레버를 당기면 승리해요.</p>
+   <div id="dSetup">
+    <label for="dStage">스테이지</label><select id="dStage"></select>
+    <button class="dMain" id="dHost">방 만들기</button>
+    <div class="dRule">또는</div>
+   </div>
+   <div id="dJoinForm">
+    <label for="dCode">초대 코드</label>
+    <form id="dForm"><input id="dCode" placeholder="코드 8자리" autocomplete="off" autocorrect="off" autocapitalize="characters" spellcheck="false" maxlength="12"><button id="dJoin">참가하기</button></form>
+   </div>
+   <div id="dRoom" hidden>
+    <div class="dBrief"><strong id="dMission"></strong><span id="dLimit"></span></div>
+    <div id="dInvite" hidden>
+     <label>방 코드</label>
+     <div class="dAddress"><output id="dId"></output><button id="dCopy">초대 링크 복사</button></div>
+     <input id="dLink" aria-label="초대 링크" readonly hidden>
+    </div>
+    <div id="dSeats" hidden><div>나<b id="dMyStatus"></b></div><div>상대<b id="dTheirStatus"></b></div></div>
+    <button id="dReady" class="dMain" hidden>준비 완료</button>
+   </div>
+   <div id="dStatus" role="status" aria-live="polite"></div>
+   <button id="dReset" hidden>대전 로비로</button>
+   <p class="dFine" id="dFine">힌트와 일시정지는 사용할 수 없어요.<br>기기 간 직접 연결로 상대에게 IP 주소가 보일 수 있어요. 아는 친구와만 플레이하세요.</p>
+  </div>
+  <div id="dCount" hidden><div id="dCountStage"></div><b id="dNumber"></b><p>먼저 해제 레버를 당기세요</p></div>
+  <div id="dResult" hidden>
+   <h2 id="dOutcome"></h2><p id="dReason"></p>
+   <div class="dBoard"><div>나<b id="dMine"></b></div><div>상대<b id="dTheirs"></b></div></div>
+   <p id="dResultStatus" role="status"></p>
+   <div class="dActions"><button id="dReturn">나가기</button><button class="dMain" id="dMore">다시 대전</button></div>
+  </div>
+  <div id="dForfeit" hidden>
+   <h2>기권할까요?</h2><p>기권하면 상대가 승리해요. 지금도 시간은 흘러가요.</p>
+   <div class="dActions"><button id="dGive">기권하기</button><button class="dMain" id="dStay">계속하기</button></div>
+  </div>
+ </div>
+</dialog>
+<canvas id="uvLens" width="256" height="256" hidden aria-hidden="true"></canvas>
 <button id="playShot" hidden>연출 재생</button>
 <div class="top">
 <button id="speaker" aria-label="소리 끄기" aria-pressed="true"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 9h4l5-4v14l-5-4H3z"/><path class="waves" d="M15.5 8.7a5 5 0 0 1 0 6.6M18.3 5.6a9 9 0 0 1 0 12.8"/><path class="mute" d="m16 9 6 6m0-6-6 6"/></svg></button>
@@ -46194,11 +46279,11 @@ function rebuildCluesLS(p){
   }
  }
 }
-function missionLS(n,seed){
+function missionLS(n,seed,racing=false){
  const p=structuredClone(lessons[n-1]);
  if(n===1)return p;
  p.seed=seed;
- const rng=makeRng(n+'|'+seed),mods=missions[n-1][1],prev=previousLS.get(n);
+ const rng=makeRng(n+'|'+seed),mods=missions[n-1][1],prev=racing?undefined:previousLS.get(n);
  const now={};
  for(let tries=0;tries<48;tries++){
   p.locks=rollLockLS(n,rng);
@@ -46209,7 +46294,7 @@ function missionLS(n,seed){
  if(mods.includes('W'))now.wave=rollWaveLS(p.wave,n,rng,prev?.wave);
  if(mods.includes('R'))now.router=rollRouterLS(p.router,rng,prev?.router);
  rebuildCluesLS(p);
- if(!previewing)previousLS.set(n,now);
+ if(!previewing&&!racing)previousLS.set(n,now);
  return p;
 }
 
@@ -46282,7 +46367,7 @@ $('#free').onclick=()=>{picker.changing=true;picker.close();start(newSeed(),diff
 $('#restart').onclick=()=>{picker.changing=true;picker.close();retryGame()};
 function retryGame(){return game.stage?playStage(game.stage):start(game.p.seed,game.p.difficulty)}
 
-async function start(seed,diff,keepOpen=world.box.opened,stage=0){
+async function start(seed,diff,keepOpen=world.box.opened,stage=0,race=null){
     world.paused=true;
     world.drop();
     world.ptr.clear();
@@ -46291,13 +46376,14 @@ async function start(seed,diff,keepOpen=world.box.opened,stage=0){
 	seed = seed.trim() || newSeed();
 	seedEl.value = seed;
 	diffEl.value = diff==='intro'?'normal':diff;
-	const puzzle=stage && stage<=10 ? missionLS(stage,seed) : (await make(seed,diff)).puzzle;
+	const puzzle=stage && stage<=10 ? missionLS(stage,seed,!!race) : (await make(seed,diff)).puzzle;
 	if (my !== run) return;
 	sfx.reset();
     $("#playShot").hidden=true;
     game = new Game(puzzle, true);
     game.stage=stage;
-    if(stage&&!previewing)remember(stage);
+    game.race=race;
+    if(stage&&!previewing&&!race)remember(stage);
     $("#start").textContent=stage===1?"빠른 연습 시작":stage?"STAGE "+num(stage)+" 시작":"START";
 	seen = [];
 	key = "";
@@ -46327,7 +46413,7 @@ var tip = (a, b = "") => {
 function guide(g) {
     if(goalOf(g)==="X"){
         world.nudge=null;const a=g.lock;
-        const info=a.uv?"빛을 움직여 단서를 찾고 손전등을 다시 눌러 내려놓으세요.":a.scan?"왼쪽 손전등으로 UV 단서를 확인하세요.":a.kind==="cross"?"누른 칸과 상하좌우가 함께 반전됩니다.":a.memory?"재생 후 입력하세요. 오답 시 "+(g.stage>=6?8:3)+"초가 차감됩니다.":"";
+        const info=a.uv?(navigator.maxTouchPoints?"손가락 위로 빛이 비쳐요. 손을 떼면 고정되고, 손전등을 다시 누르면 꺼져요.":"빛을 움직여 단서를 찾고 손전등을 다시 눌러 내려놓으세요."):a.scan?"왼쪽 손전등으로 UV 단서를 확인하세요.":a.kind==="cross"?"누른 칸과 상하좌우가 함께 반전됩니다.":a.memory?"재생 후 입력하세요. 오답 시 "+(g.stage>=6?8:3)+"초가 차감됩니다.":"";
         const txt=hinting?a.hint:(a.kind==='cross'&&a.scan&&!a.uv?'왼쪽 손전등으로 별을 찾으세요. 누르면 상하좌우도 반전됩니다.':info);
         $("#tip").hidden=!world.live||!txt;
         if(txt!==key){key=txt;tip(txt)}
@@ -46404,6 +46490,7 @@ function guide(g) {
 }
 function finish(g) {
 	if (g !== game) return;
+    if(g.race){duelLS.finished(g);return}
 	const ok = g.phase === "success", f = (s) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
 	$("#end strong").textContent = ok ? g.timeLeft === null ? `멈췄습니다. ${f(g.elapsed)}` : `멈췄습니다. ${f(g.timeLeft)} 남음` : "시간 초과";
 	if(g.stage){
@@ -46460,6 +46547,407 @@ $("#new").onclick = () => {
 };
 $("#again").onclick=()=>game.stage&&game.phase==="failed"?openStages():retryGame();
 $("#fresh").onclick=()=>!game.stage?start(newSeed(),game.p.difficulty):game.phase==="failed"?retryGame():game.stage===10?openStages():playStage(game.stage+1);
+// Compare round-relative times, never arrival order. A missing report cannot lose a race.
+function judgeLS(host, guest, tieMS = 50) {
+  const h = host?.kind, g = guest?.kind;
+  if (h === 'forfeit' || g === 'forfeit') {
+    return {winner: h === g ? 'draw' : h === 'forfeit' ? 'guest' : 'host', reason: 'forfeit'};
+  }
+  if (h === 'timeout' && g === 'timeout') return {winner: 'draw', reason: 'timeout'};
+  const solved = r => r?.kind === 'solved' && Number.isSafeInteger(r.ms) && r.ms >= 0;
+  const missed = k => k === 'timeout' || k === 'behind';
+  if (solved(host) && missed(g)) return {winner: 'host', reason: 'defused'};
+  if (solved(guest) && missed(h)) return {winner: 'guest', reason: 'defused'};
+  if (!solved(host) || !solved(guest) || !Number.isFinite(tieMS) || tieMS < 0) return null;
+  const delta = host.ms - guest.ms;
+  if (Math.abs(delta) <= tieMS) return {winner: 'draw', reason: 'tie'};
+  return {winner: delta < 0 ? 'host' : 'guest', reason: 'defused'};
+}
+
+// Friendly head-to-head. PeerJS is loaded only on explicit create/join.
+// No microphone, camera, account or stored match history.
+const duelLS=(()=>{
+ const box=$('#duel'),setup=$('#dSetup'),join=$('#dJoinForm'),input=$('#dCode'),
+  select=$('#dStage'),ready=$('#dReady'),rematch=$('#dMore'),hud=$('#raceHud'),status=$('#dStatus'),
+  wireVersion=1,roomFormat=/^[A-HJ-NP-Z2-9]{8}$/,tie=50;
+ let session=null, loadPromise=null, priorPaused=false, opened=false;
+ const clockMS=()=>performance.now();
+ const isStage=n=>Number.isInteger(n)&&n>=2&&n<=10;
+ const validCode=v=>String(v||'').replace(/[\s-]/g,'').toUpperCase();
+ const roomName=code=>'last-second-duel-v1-'+code;
+ const role=s=>s.host?'host':'guest';
+ const active=s=>s===session&&!s.dead;
+ const title=n=>'STAGE '+num(n)+'　'+titleOf(n);
+ const text=(id,value)=>{const el=$(id);if(el.textContent!==value)el.textContent=value};
+ const rules='같은 장치에서 먼저 해제 레버를 당기면 승리해요.';
+ for(let n=2;n<=10;n++)select.add(new Option(num(n)+'　'+titleOf(n)+'　·　'+clock(lessons[n-1].limit),n));
+ function show(id){
+  for(const name of ['dLobby','dResult','dForfeit','dCount'])$('#'+name).hidden=id!==name;
+  box.classList.toggle('counting',id==='dCount');
+  $('#dClose').hidden=id==='dForfeit'||id==='dCount';
+  if(!box.open)box.showModal();
+  box.scrollTop=0;
+ }
+ function release(){
+  const s=session;session=null;
+  if(!s)return;
+  clearInterval(s.task);clearTimeout(s.resetCopy);
+  try{s.conn?.close()}catch{}
+  try{s.peer?.destroy()}catch{}
+ }
+ function solo(){
+  const wasDuel=!!game?.race;
+  release();
+  opened=false;
+  box.close();hud.hidden=true;$('#ui').classList.remove('racing');
+  if(location.hash.startsWith('#vs='))history.replaceState(null,'',location.pathname+location.search);
+  if(wasDuel)start(saved===1?lessons[0].seed:newSeed(),lessons[saved-1].difficulty,false,saved);
+  else setPause(priorPaused);
+ }
+ function lobby(code=''){
+  if(!opened){
+   priorPaused=world.paused;opened=true;
+   world.drop();world.ptr.clear();world.down=null;drawer(false);
+  }
+  release();world.paused=true;hud.hidden=true;$('#stop').hidden=true;
+  input.value=code;select.value=String(isStage(game?.stage)?game.stage:2);
+  setup.hidden=!!code;join.hidden=false;$('#dRoom').hidden=true;
+  text('#dTitle',code?'대전 초대':'친구와 대전');text('#dIntro',code?'친구가 보낸 방에 참가하세요. '+rules:rules);
+  $('#dForm').classList.toggle('only',!!code);
+  $('#dFine').hidden=false;$('#dReset').hidden=!code;status.textContent='';
+  show('dLobby');
+ }
+ function showRoom(s){
+  show('dLobby');
+  setup.hidden=join.hidden=true;$('#dRoom').hidden=false;$('#dFine').hidden=false;
+  $('#dReset').hidden=true;$('#dInvite').hidden=!s.host||!s.online||!!s.linked;
+  $('#dSeats').hidden=!s.linked;ready.hidden=!s.linked;
+  text('#dTitle',s.linked?'대전 준비':s.host?'친구 초대':'방 참가');
+  text('#dIntro',s.linked?'두 명이 준비를 마치면 3초 뒤에 시작해요.':s.host?'이 창을 열어 두고 친구에게 코드를 알려 주세요.':'방장과 연결하고 있어요.');
+  $('.dBrief').hidden=!s.stage;
+  if(s.stage){text('#dMission',title(s.stage));text('#dLimit',clock(lessons[s.stage-1].limit))}
+  text('#dId',s.code.slice(0,4)+' '+s.code.slice(4));
+  $('#dLink').hidden=true;text('#dCopy','초대 링크 복사');
+  status.textContent=s.linked?'':s.online&&s.host?'상대가 들어오기를 기다리는 중…':'연결 중…';
+  if(s.linked)paintReady(s)
+ }
+ function paintReady(s){
+  for(const [el,ok] of [['#dMyStatus',s.me],['#dTheirStatus',s.other]]){
+   text(el,ok?'준비 완료':'대기 중');$(el).classList.toggle('on',ok)
+  }
+  ready.disabled=s.me;ready.textContent=s.me?'준비 완료 ✓':'준비 완료';
+  status.textContent=s.me&&s.other?'같은 퍼즐을 준비하는 중…':s.me?'상대의 준비를 기다리는 중…':s.other?'상대가 준비를 마쳤어요.':'';
+ }
+ function lost(s,reason){
+  if(!active(s))return;
+  s.dead=true;clearInterval(s.task);world.paused=true;hud.hidden=true;
+  try{s.peer?.destroy()}catch{}
+  if(s.phase==='result'){
+   rematch.disabled=true;text('#dResultStatus','상대가 방을 나갔어요.');show('dResult');return
+  }
+  if(s.phase==='race'||s.phase==='sync'||s.phase==='count'){
+   show('dResult');$('#dOutcome').className='';
+   text('#dOutcome','대전 중단');text('#dReason',reason+' 승패는 기록하지 않아요.');
+   $('.dBoard').hidden=true;rematch.hidden=true;text('#dResultStatus','');text('#dReturn','돌아가기');
+   return;
+  }
+  $('#dRoom').hidden=true;text('#dTitle','연결하지 못했어요');text('#dIntro',reason);
+  status.textContent='';$('#dReset').hidden=false;$('#dFine').hidden=true;show('dLobby')
+ }
+ function library(){
+  if(window.Peer)return Promise.resolve(window.Peer);
+  if(!loadPromise)loadPromise=new Promise((resolve,reject)=>{
+   const tag=document.createElement('script');
+   tag.crossOrigin='anonymous';tag.referrerPolicy='no-referrer';
+   tag.integrity='sha384-x0YgkOr/3UOZP2CRDxGW9e0Q+2Qjyr3uJrm4xU32Y7ZCNAo7Cc7bjhrZMi/dwczu';
+   tag.src='https://cdn.jsdelivr.net/npm/peerjs@1.5.5/dist/peerjs.min.js';
+   tag.onload=()=>window.Peer?resolve(window.Peer):reject();
+   tag.onerror=()=>{tag.remove();reject()};
+   document.head.append(tag)
+  }).catch(()=>{loadPromise=null;throw Error('peer')});
+  return loadPromise;
+ }
+ function send(s,t,fields={}){
+  if(!active(s)||!s.conn?.open)return false;
+  try{s.conn.send({v:wireVersion,t,r:s.round,...fields});return true}
+  catch{lost(s,'상대와 연결이 끊겼어요.');return false}
+ }
+ const noLink='연결이 끊겼어요. 두 사람 모두 게임 창을 열어 두세요.';
+ function attach(s,c){
+  if(s.conn||!active(s)){c.on('open',()=>{c.send({v:wireVersion,t:'full'});setTimeout(()=>c.close(),350)});return}
+  s.conn=c;s.since=clockMS();
+  c.on('error',()=>lost(s,noLink));c.on('close',()=>lost(s,noLink));
+  c.on('data',m=>{if(active(s)&&m&&m.v===wireVersion&&typeof m.t==='string')receive(s,m)});
+  c.on('open',()=>{
+   if(!active(s))return;
+   s.seen=clockMS();
+   if(s.host)send(s,'room',{n:s.stage})
+  })
+ }
+ async function connect(host){
+  if(session)return;
+  const code=host?(newSeed()+newSeed()).slice(0,8):validCode(input.value);
+  if(!roomFormat.test(code)){status.textContent='영문과 숫자로 된 방 코드 8자리를 확인하세요.';input.focus();return}
+  const s=session={host,code,stage:host?Number(select.value):0,phase:'connect',round:0,since:clockMS(),seen:clockMS(),beat:0,me:false,other:false,dead:false};
+  showRoom(s);
+  s.task=setInterval(()=>pump(s),110);
+  try{
+   const PeerClass=await library();
+   if(!active(s))return;
+   const p=s.peer=new PeerClass(host?roomName(code):'ls-player-'+crypto.randomUUID(),{debug:0});
+   p.on('error',e=>{
+    if(!active(s)||s.linked&&!['webrtc','network'].includes(e.type))return;
+    if(s.linked&&s.conn.open)return;
+    lost(s,e.type==='peer-unavailable'?'방을 찾을 수 없어요. 코드를 확인하거나 방을 다시 만들어 주세요.':e.type==='unavailable-id'?'이미 사용 중인 코드예요. 방을 다시 만들어 주세요.':'대전 서버에 연결할 수 없어요. 다른 네트워크에서 다시 시도하세요.')
+   });
+   p.on('connection',c=>{
+    if(!host||!/^ls-player-[a-f0-9-]{36}$/.test(c.peer)){c.close();return}
+    attach(s,c)
+   });
+   p.on('open',()=>{
+    if(!active(s)||s.online)return;
+    s.online=true;showRoom(s);
+    if(!host)attach(s,p.connect(roomName(code),{serialization:'json',reliable:true}))
+   });
+   p.on('disconnected',()=>{if(active(s)&&!s.linked)lost(s,noLink)});
+  }catch{lost(s,'대전 기능을 불러올 수 없어요. 인터넷 연결을 확인하세요.')}
+ }
+ function linked(s){s.linked=true;s.phase='ready';showRoom(s)}
+ function pump(s){
+  if(!active(s))return;
+  const now=clockMS();
+  if(!s.linked){
+   if((!s.online||!s.host||s.conn)&&now-s.since>19500)lost(s,'연결 시간이 초과됐어요. 방 코드와 네트워크를 확인하세요.');
+   return;
+  }
+  if(now-s.seen>18000){lost(s,noLink);return}
+  if(now-s.beat>1600){s.beat=now;send(s,'beat')}
+  if(s.phase==='sync'&&now-s.since>18000){lost(s,'시작 시간을 맞출 수 없어요.');return}
+  if(s.phase==='count')countdown(s);
+  if(s.phase==='race'&&s.self&&s.self.kind!=='timeout'&&now-s.sentAt>6500){lost(s,'판정 응답이 없어요.');return}
+  if(s.phase==='race'&&!s.self&&now>=s.start){
+   if(expired(s,now))timeout(s);
+   else if(s.rival?.kind==='solved'&&now-s.start>s.rival.ms+tie)report(s,'behind',now);
+  }
+ }
+ function receive(s,m){
+  s.seen=clockMS();
+  if(m.t==='beat')return;
+  if(m.t==='full'){lost(s,'이미 두 명이 참가한 방이에요.');return}
+  if(m.t==='room'&&!s.host&&!s.linked&&isStage(m.n)){
+   s.stage=m.n;linked(s);send(s,'join');return
+  }
+  if(m.t==='join'&&s.host&&!s.linked){linked(s);return}
+  if(!s.linked)return;
+  if(m.t==='prepare'&&!s.host&&m.r===s.round+1&&s.me&&['ready','result'].includes(s.phase)&&/^[A-HJ-NP-Z2-9]{12}$/.test(m.seed)){
+   prepare(s,m.seed);return
+  }
+  if(m.r!==s.round)return;
+  if(m.t==='ready'&&(s.phase==='ready'||s.phase==='result')){
+   s.other=true;
+   if(s.phase==='ready')paintReady(s);else text('#dResultStatus','상대가 다시 대전을 요청했어요.');
+   pair(s);return
+  }
+  if(s.phase==='sync'){
+   if(m.t==='loaded'&&s.host){s.remoteLoaded=true;probe(s)}
+   if(m.t==='ping'&&!s.host)send(s,'pong',{i:m.i,at:clockMS()});
+   if(m.t==='pong'&&s.host&&m.i===s.samples&&Number.isFinite(m.at)){
+    const now=clockMS(),rtt=now-s.ping;
+    if(rtt<s.best){s.best=rtt;s.offset=m.at-(s.ping+now)/2}
+    if(++s.samples<5)probe(s);
+    else if(s.best>1400)lost(s,'연결 지연이 너무 커요.');
+    else{
+     const t=clockMS()+3300+s.best;
+     send(s,'go',{at:t+s.offset});schedule(s,t)
+    }
+   }
+   if(m.t==='go'&&!s.host&&Number.isFinite(m.at)&&Math.abs(m.at-clockMS()-3200)<2300){schedule(s,m.at);send(s,'ack')}
+   return
+  }
+  if(m.t==='ack'&&s.host&&s.phase==='count'){s.ack=true;return}
+  if(s.phase!=='race'&&s.phase!=='count')return;
+  if(m.t==='progress'&&Number.isInteger(m.value)&&m.value>=0&&m.value<=s.mods.length){s.them=Math.max(s.them,m.value);drawHud(s)}
+  if(m.t==='report'&&!s.rival&&['forfeit','timeout','behind','solved'].includes(m.kind)&&Number.isSafeInteger(m.ms)&&m.ms>=0&&m.ms<=s.limit*1000+1000){
+   if(m.kind==='behind'&&s.self?.kind!=='solved')return;
+   s.rival={kind:m.kind,ms:m.ms};
+   if(m.kind==='solved')s.them=s.mods.length;
+   drawHud(s);
+   if(s.host)decide(s)
+  }
+  if(m.t==='result'&&!s.host&&(s.self||m.host?.kind==='forfeit')){
+   const result=judgeLS(m.host,m.guest,tie);
+   if(result)showResult(s,result,m.guest,m.host)
+  }
+ }
+ function accept(){
+  const s=session;
+  if(!s||!active(s)||!s.linked||s.me||!['ready','result'].includes(s.phase))return;
+  s.me=true;send(s,'ready');
+  if(s.phase==='ready')paintReady(s);
+  else{rematch.disabled=true;text('#dResultStatus','상대가 다시 대전을 수락하면 시작해요.')}
+  pair(s);
+ }
+ function pair(s){
+  if(!s.host||!s.other||!s.me||!active(s))return;
+  const seed=newSeed()+newSeed();
+  send(s,'prepare',{seed,r:s.round+1});prepare(s,seed)
+ }
+ async function prepare(s,seed){
+  Object.assign(s,{phase:'sync',since:clockMS(),round:s.round+1,self:null,rival:null,
+    loaded:false,remoteLoaded:false,me:false,other:false,ack:false,samples:0,best:Infinity,offset:0,
+    them:0,mine:0,num:null,start:0,awaitFilm:false,mods:missions[s.stage-1][1],limit:lessons[s.stage-1].limit});
+  show('dCount');text('#dCountStage',title(s.stage));text('#dNumber','···');
+  $('#ui').classList.add('racing');hud.hidden=true;
+  try{
+   await start(seed,lessons[s.stage-1].difficulty,false,s.stage,s);
+   if(!active(s))return;
+   world.paused=true;Object.assign(world.box,{latch:[1,1],lid:CASE.openAngle,opened:true});
+   world.boot=2;game.focusedOnce=true;world.look(goalOf(game));world.rig.snap();
+   world.step(0);world.render();
+   s.loaded=true;
+   if(s.host)probe(s);else send(s,'loaded')
+  }catch(e){console.error('Could not load match',e);lost(s,'대전 퍼즐을 준비하지 못했어요.')}
+ }
+ function probe(s){
+  if(!s.loaded||!s.remoteLoaded||!active(s))return;
+  s.ping=clockMS();send(s,'ping',{i:s.samples})
+ }
+ function schedule(s,at){s.phase='count';s.start=at;s.ack=!s.host;countdown(s)}
+ function countdown(s){
+  const left=s.start-clockMS();
+  if(left<=0){
+   if(!s.ack){lost(s,'상대의 시작 확인이 늦어졌어요.');return}
+   s.phase='race';box.close();world.paused=false;
+   hud.hidden=false;$('#raceQuit').hidden=false;text('#raceStage','ST '+num(s.stage));drawHud(s);
+   sfx.paused=false;sfx.update();sfx.cue('boot');return
+  }
+  const numNow=Math.ceil(left/1000);
+  if(numNow<=3&&s.num!==numNow){s.num=numNow;text('#dNumber',String(numNow));sfx.cue('pulse',1)}
+ }
+ function drawHud(s){
+  const bar=(id,label,k,last)=>{
+   const el=$(id);
+   const state=last?.kind==='timeout'?'시간 초과':last?.kind==='solved'?'해제':'';
+   const sig=k+'|'+state+'|'+s.mods.length;
+   if(el.dataset.sig===sig)return;
+   el.dataset.sig=sig;el.dataset.out=String(state==='시간 초과');
+   el.replaceChildren(document.createTextNode(label));
+   const row=document.createElement('span');
+   if(state)row.textContent=state;
+   else for(let i=0;i<s.mods.length;i++){
+    const mark=document.createElement('i');mark.className=i<k?'on':'';row.append(mark)
+   }
+   el.append(row);el.setAttribute('aria-label',label+' '+(state||k+' / '+s.mods.length));
+  };
+  bar('#raceMe','나',s.mine,s.self);bar('#raceThem','상대',s.them,s.rival)
+ }
+ const remaining=(s,now)=>s.limit-(now-s.start)/1000-(game.lock?.errors||0)*(s.stage>=6?8:3);
+ const expired=(s,now)=>remaining(s,now)<=0;
+ function timeout(s){
+  if(s.self||s.phase!=='race')return;
+  game.phase='failed';game.timeLeft=0;game.events.push({t:'fail'});
+  report(s,'timeout',clockMS())
+ }
+ function tick(g,dt){
+  const s=g.race,now=clockMS();
+  if(!active(s)||s.phase!=='race'||s.self||now<s.start)return;
+  const left=remaining(s,now);
+  if(left<=0){timeout(s);return}
+  if(s.rival?.kind==='solved'&&now-s.start>s.rival.ms+tie){report(s,'behind',now);return}
+  // Simulate only this frame's input but charge all elapsed time, even in a hidden tab.
+  const step=Math.min(dt,(now-s.start)/1000);
+  g.timeLeft=left+step;g.tick(step);g.timeLeft=left;
+  const k=[...s.mods].filter(m=>m==='C'?g.phase==='success':g.solved[m]).length;
+  if(k!==s.mine){s.mine=k;drawHud(s);send(s,'progress',{value:k})}
+  if(g.phase==='success')report(s,'solved',now)
+ }
+ function report(s,kind,now){
+  if(!active(s)||s.self||s.phase!=='race')return;
+  const ms=clamp(Math.round(now-s.start),0,s.limit*1000);
+  s.sentAt=now;s.self={kind,ms};
+  if(!send(s,'report',s.self)){lost(s,noLink);return}
+  drawHud(s);
+  if(box.open)box.close();
+  if(kind!=='timeout'&&kind!=='solved')world.paused=true;
+  $('#raceQuit').hidden=true;
+  if(s.host)decide(s);
+ }
+ function decide(s){
+  if(!s.host||s.phase==='result'||!active(s))return;
+  const verdict=judgeLS(s.self,s.rival,tie);
+  if(!verdict)return;
+  send(s,'result',{host:s.self,guest:s.rival});
+  showResult(s,verdict,s.self,s.rival);
+ }
+ function showResult(s,v,local,remote){
+  if(!active(s)||s.phase==='result')return;
+  s.phase='result';s.me=s.other=false;
+  const draw=v.winner==='draw',won=v.winner===role(s);
+  const mark=r=>r?.kind==='solved'&&Number.isSafeInteger(r.ms)?(r.ms/1000).toFixed(3)+'초':
+    r?.kind==='timeout'?'시간 초과':r?.kind==='forfeit'?'기권':'미해제';
+  const over=local?.kind==='timeout';
+  if(!over)world.paused=true;
+  world.drop();world.ptr.clear();world.down=null;hud.hidden=true;
+  text('#dOutcome',draw?'무승부':won?'승리':'패배');
+  $('#dOutcome').className=draw?'':won?'on':'off';
+  text('#dReason',v.reason==='forfeit'?(draw?'두 명 모두 기권했어요.':won?'상대가 기권했어요.':'대전을 기권했어요.'):
+   v.reason==='timeout'?'두 명 모두 시간이 초과됐어요.':draw?'0.05초 이내에 함께 해제했어요.':won?'상대보다 먼저 장치를 해제했어요.':'상대가 먼저 장치를 해제했어요.');
+  $('.dBoard').hidden=false;
+  text('#dMine',mark(local));text('#dTheirs',mark(remote));
+  $('#dMine').classList.toggle('on',won);$('#dTheirs').classList.toggle('on',!won&&!draw);
+  text('#dResultStatus','');
+  text('#dReturn','나가기');rematch.disabled=false;rematch.hidden=false;
+  if(!over){show('dResult');if(!won&&!draw)sfx.cue('bad')}
+  else if(world.blast?.done)show('dResult');
+  else{if(box.open)box.close();s.awaitFilm=true}
+ }
+ function finished(g){
+  const s=g.race;
+  if(!active(s)||g!==game)return;
+  if(s.phase==='result'&&s.awaitFilm){s.awaitFilm=false;show('dResult')}
+  else if(s.phase==='race'&&s.self?.kind==='timeout'){
+   show('dResult');text('#dOutcome','시간 초과');$('#dOutcome').className='off';
+   text('#dReason','상대가 아직 해제 중이에요. 양쪽 모두 시간이 지나면 무승부예요.');
+   text('#dResultStatus','');$('.dBoard').hidden=true;rematch.hidden=true;text('#dReturn','나가기')
+  }
+ }
+ function escape(){
+  if(session?.phase==='race'&&!session.dead&&!$('#dForfeit').hidden){box.close();return}
+  if(session&&!session.dead&&['sync','count'].includes(session.phase))return;
+  solo()
+ }
+ $('#versus').onclick=()=>lobby();
+ $('#fromPicker').onclick=()=>{picker.changing=true;picker.close();setPause(false);lobby()};
+ $('#dClose').onclick=escape;$('#dReturn').onclick=solo;
+ $('#dHost').onclick=()=>connect(true);
+ $('#dForm').onsubmit=e=>{e.preventDefault();connect(false)};
+ $('#dReset').onclick=()=>{history.replaceState(null,'',location.pathname+location.search);lobby()};
+ ready.onclick=rematch.onclick=accept;
+ $('#raceQuit').onclick=()=>{const s=session;if(s?.phase==='race'&&!s.self){world.drop();world.down=null;world.ptr.clear();show('dForfeit');$('#dStay').focus()}};
+ $('#dGive').onclick=()=>{if(session)report(session,'forfeit',clockMS())};
+ $('#dStay').onclick=()=>box.close();
+ box.oncancel=e=>{e.preventDefault();escape()};
+ $('#dCopy').onclick=async()=>{
+  const s=session;if(!s?.online||!s.host)return;
+  const url=new URL(location.pathname,location.origin);url.search='?v=11';url.hash='vs='+s.code;
+  try{await navigator.clipboard.writeText(url.href);if(!active(s))return;
+   text('#dCopy','링크 복사됨 ✓');clearTimeout(s.resetCopy);s.resetCopy=setTimeout(()=>text('#dCopy','초대 링크 복사'),2100)
+  }catch{
+   const el=$('#dLink');el.value=url.href;el.hidden=false;el.select();status.textContent='위 링크를 복사하거나 방 코드를 알려 주세요.'
+  }
+ };
+ addEventListener('pagehide',()=>{if(session)release()});
+ addEventListener('pageshow',e=>{if(e.persisted&&opened&&!session)solo()});
+ function invite(){
+  if(!location.hash.startsWith('#vs=')||session||box.open||!game||game.race||world.blast)return;
+  const code=validCode(location.hash.slice(4));
+  lobby(roomFormat.test(code)?code:'');
+  if(!roomFormat.test(code))status.textContent='초대 링크가 잘못됐어요. 방 코드로 참가하세요.'
+ }
+ addEventListener('hashchange',invite);
+ return {tick,finished,invite,frame(){const s=session;if(s&&active(s)&&s.phase==='count')countdown(s)}}
+})();
+
 var last = performance.now();
 var fps = 0;
 var stat = 0;
@@ -46470,7 +46958,7 @@ var T = {
 /** 한 프레임. 테스트에서는 직접 호출한다 */
 T.frame = (dt, draw = true) => {
 	if (!game) return;
-	const t = game.timeLeft;
+	duelLS.frame();
 	world.step(dt);
     sfx.frame(game,world);
     for(const e of game.events){
@@ -46488,7 +46976,7 @@ T.frame = (dt, draw = true) => {
 			tip(solvedNote(game, e.mod));
 			noteUntil = performance.now() + 7e3;
 		}
-	} else if (e.t === "success") setTimeout(finish,1400,game);
+	} else if (e.t === "success"&&!game.race) setTimeout(finish,1400,game);
 	if (!world.blast&&game.held === null && game.dialSettled()) {
 		const d = game.observe().dial;
 		d.windows.forEach((w, i) => {
@@ -46532,7 +47020,7 @@ var boot = async () => {
   game.timeLeft=32;game.focusedOnce=true;game.warningPreview=true;
   $("#start").textContent="경고음 미리보기";return
  }
- if(!Number.isInteger(stage)||stage<1||stage>10)return playStage(saved);
+ if(!Number.isInteger(stage)||stage<1||stage>10){await playStage(saved);duelLS.invite();return}
  await filmPlateReady;
  previewing=true;await playStage(stage);previewing=false;
  game.waitFilm=true;
@@ -46603,6 +47091,76 @@ button,input,select{font:inherit}
 #end #again{background:transparent;color:#eee;border:1px solid #ffffff70}
 @media(max-width:560px){#levels{font-size:11px;letter-spacing:0;padding:0 6px;max-width:calc(100vw - 205px);overflow:hidden;white-space:nowrap;text-overflow:ellipsis}#route{font-size:10px;padding:3px 5px;max-width:150px}#tip{font-size:14px}#tip span{font-size:12px}}
 @media(max-width:385px){.top button{width:38px;padding:7px}#levels{max-width:calc(100vw - 182px)}}
+/* A second route from the closed case, and a compact two-lane race display. */
+#ui:has(#start:not([hidden])) #start{bottom:calc(max(18px,6vh) + 57px + env(safe-area-inset-bottom));white-space:nowrap;width:clamp(228px,64vw,276px);padding-inline:12px}
+#versus{position:fixed;bottom:calc(max(18px,6vh) + env(safe-area-inset-bottom));left:50%;transform:translateX(-50%);width:clamp(228px,64vw,276px);height:48px;display:flex;align-items:center;justify-content:center;gap:10px;cursor:pointer;color:#ffcf85;font-weight:650;letter-spacing:.03em;background:#111619ed;border:1px solid #f5cb815e;z-index:2;font-size:16px}
+#versus:hover,#picker #fromPicker:hover{background:#30291d}
+#ui:has(#start[hidden]) #versus,#ui:has(#set:not([hidden])) #versus,#ui:has(#end:not([hidden])) #versus,#ui:has(#playShot:not([hidden])) #versus{display:none}
+#picker #fromPicker{color:#ffd18c;border-color:#bf9557a1;white-space:nowrap}
+#picker footer{flex-wrap:wrap}#picker footer button{min-width:94px;padding:4px 8px;word-break:keep-all}
+#duel{width:min(418px,calc(100vw - 28px));padding:0;background:#151b1e;color:#f0ede4;box-shadow:0 30px 90px #000a;border:1px solid #ffffff36;border-top:3px solid #efbe76;max-height:92dvh;text-align:left;overscroll-behavior:contain;font-variant-numeric:tabular-nums;word-break:keep-all}
+#duel::backdrop{background:rgba(2,6,9,.78);backdrop-filter:blur(5px)}
+#duelBody{padding:14px 24px 22px}
+#duel header{display:flex;align-items:center;justify-content:space-between;margin:0 -8px 12px 0}
+#duel header span,#dCountStage{color:#f0bf76;font:bold 12px ui-monospace,monospace;letter-spacing:.09em}
+#duel header i{display:inline-block;width:6px;height:6px;border-radius:50%;background:currentColor;box-shadow:0 0 8px #efaa55;margin:0 4px 2px 0}
+#duel h2{font-size:26px;letter-spacing:-.04em;line-height:1.2;margin:0 0 9px}
+#duel p{font-size:14px;color:#c8cdca;margin:0 0 20px;line-height:1.55}
+#duel label{display:block;font-size:13px;font-weight:600;color:#c7cdcb;margin-bottom:6px}
+#duel input,#duel select,#duel button{min-height:46px;border-radius:2px;color:#eeeae0;border:1px solid #475054;background:#22292c;padding:8px 12px;min-width:0;outline-offset:2px}
+#duel button{cursor:pointer;text-align:center;font-size:15px;font-weight:650;white-space:nowrap}
+#duel button:not(:disabled):hover{border-color:#f1c682;color:#f9cc84;background:#292e2c}
+#duel button:disabled{opacity:.62;cursor:default}
+#duel #dClose{font-size:26px;line-height:1;min-height:40px;min-width:40px;background:transparent;color:#bec6c6;padding:0;border:0}
+#duel .dMain,#duel #dForm.only #dJoin{background:#efc17d;color:#191c1c;border:1px solid transparent;width:100%}
+#duel .dMain:not(:disabled):hover,#duel #dForm.only #dJoin:hover{background:#ffda9e;color:#171915}
+#duel select{display:block;width:100%;cursor:pointer;margin-bottom:10px;font-size:16px}
+#duel form,.dAddress,.dActions{display:flex;align-items:center;gap:10px}
+#duel input{width:100%;font:600 16px ui-monospace,monospace;user-select:text;-webkit-user-select:text}
+#duel #dCode{text-transform:uppercase;letter-spacing:.08em;flex:1}
+#duel #dCode::placeholder{font:400 14px sans-serif;letter-spacing:0}
+#duel #dJoin{min-width:100px}
+#duel #dForm.only #dJoin{width:auto}
+#duel #dLink{margin-top:8px;font-size:12px}
+.dRule{display:flex;align-items:center;gap:12px;color:#949d9c;font-size:12px;margin:14px 0}
+.dRule:before,.dRule:after{content:"";height:1px;background:#ffffff1c;flex:1}
+#duel .dFine{margin:18px 0 0;padding-top:13px;border-top:1px solid #ffffff19;font-size:12px;color:#a7b0ae}
+#dStatus:not(:empty),#duel #dResultStatus:not(:empty){color:#ffd188;font-size:14px;line-height:1.5;margin:14px 0 0}
+#dReset{width:100%;margin-top:12px}
+.dBrief{display:flex;align-items:center;justify-content:space-between;background:#0c1114;padding:14px 16px;border-left:2px solid #e5b66e;margin-bottom:16px;gap:6px}
+.dBrief span{font:700 18px monospace;color:#ffcf87}
+#dInvite{margin:18px 0}
+.dAddress{justify-content:space-between}
+#dId{font:700 clamp(18px,5.7vw,26px) monospace;letter-spacing:.07em;user-select:all;-webkit-user-select:all;color:#fff}
+#duel #dCopy{font-size:14px;padding:6px 10px}
+#dSeats,.dBoard{display:grid;grid-template-columns:1fr 1fr;padding:13px 0;border-block:1px solid #ffffff1c;margin-bottom:16px}
+#dSeats div,.dBoard div{text-align:center;font-size:13px;color:#a9b0af}
+#dSeats div+div,.dBoard div+div{border-left:1px solid #ffffff26}
+#dSeats b,.dBoard b{display:block;font-size:16px;color:#f7f4e9;margin-top:5px}
+#dSeats b.on,.dBoard b.on,#dOutcome.on{color:#86e6be}
+#dOutcome.off{color:#ffa489}
+#duel .dActions{margin-top:20px}#duel .dActions>*{flex:1}
+#duel.counting{width:100%;height:100%;max-height:none;max-width:none;margin:0;inset:0;border:0;background:radial-gradient(ellipse at center,#20282b,#0b0f11 75%)}
+#duel.counting #duelBody{height:100%;display:grid;place-items:center;padding:0}
+#duel.counting header{display:none}
+#dCount{text-align:center}#dNumber{display:block;font:800 clamp(92px,24vmin,164px)/1.3 ui-monospace,monospace;color:#f4d7a9}
+#ui.racing #mission,#ui.racing .top button:not(#speaker),#ui.racing #versus,#ui.racing #skipIntro,#ui.racing #stop,#ui.racing #start{display:none!important}
+#raceHud{position:fixed;left:10px;right:calc(60px + env(safe-area-inset-right));top:calc(8px + env(safe-area-inset-top));display:flex;gap:5px;justify-content:space-between;align-items:center;z-index:3;pointer-events:none}
+.raceRail{display:flex;align-items:center;gap:15px;height:44px;padding:0 14px;background:#0b0f10ec;color:#e9e8df;border-left:3px solid #eeaf56;font-size:12px;white-space:nowrap}
+.raceRail b{font:bold 13px monospace;color:#f9ca82}
+.raceRail div{display:flex;align-items:center;gap:7px}
+.raceRail i{display:inline-block;background:#444b4e;width:15px;height:8px;transform:skew(-12deg);margin-right:3px}
+#raceMe .on{background:#80daba}#raceThem .on{background:#ffb374}
+#raceQuit{border:1px solid #ffffff26;color:#ede2cc;background:#101416da;pointer-events:auto;height:44px;padding:0 14px;font-size:14px;cursor:pointer}
+#raceHud [data-out=true] span{color:#f39182;font-size:12px}
+@media(max-width:510px){#duelBody{padding:10px 16px 18px}.raceRail{gap:9px;padding:0 8px}.raceRail div{gap:4px}.raceRail i{width:7px;margin-right:2px}#raceQuit{padding:0 9px;font-size:12px}.raceRail b{font-size:12px}}
+@media(max-width:385px){#raceHud{right:52px;left:6px}.raceRail{gap:6px;height:38px}.raceRail i{width:5px}#raceQuit{height:38px}.raceRail b{display:none}}
+@media(max-height:490px){#ui:has(#start:not([hidden])) #start{min-height:45px;font-size:17px;bottom:74px}#versus{bottom:20px;height:43px}}
+#uvLens{position:fixed;z-index:2;border-radius:50%;box-shadow:0 0 0 2px #d1c4ff,0 0 0 6px #171520e6,0 8px 24px #08020de0;pointer-events:none}
+#ui:has(#duel[open]) #uvLens,#ui:has(#stop:not([hidden])) #uvLens{display:none}
+#ui:has(#playShot:not([hidden])) #versus{display:none}
+#ui:has(#duel[open]) #versus,#ui:has(#duel[open]) #start{visibility:hidden}
+#tip{pointer-events:none}
 </style>
 </head>
 <body>
