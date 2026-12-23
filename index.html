@@ -44,7 +44,7 @@ var TURN = [
 ];
 var DIFF = {
 	intro: {
-		time: 120,
+		time: 90,
 		dials: 3,
 		turns: [2, 4],
 		nodes: 3,
@@ -347,19 +347,6 @@ var Game = class {
 		this.net = this.flow();
         this.stage=p.lesson||0;
         this.links=waveLinks[this.stage];
-        const w=p.wave;
-        if(this.stage===2)w.channels[w.correct]={a:.42,f:.72,p:.25};
-        if(this.stage===4)w.channels[w.correct]={a:.83,f:.62,p:.47};
-        if(this.links){
-          for(const k of waveKeys){
-            this.knobs[k]=Math.round(this.knobs[k]*10)/10;
-            for(const ch of w.channels)ch[k]=Math.round(ch[k]*10)/10;
-          }
-          const offset={6:[2,-2,2],7:[3,-2,3],8:[-3,4,-3],9:[4,4,4],10:[-5,4,5]}[this.stage];
-          let v=waveKeys.map(k=>Math.round(10*w.channels[w.correct][k]));
-          offset.forEach((d,i)=>v=tuneStep(v,i,d,this.links));
-          waveKeys.forEach((k,i)=>this.knobs[k]=v[i]/10);
-        }
         if(p.lesson>1){
             this.lock=new RelayLock(this);
             for(const m of 'DWR')if(!missions[p.lesson-1][1].includes(m)){this.solved[m]=true;this.solvedAt[m]=-1;}
@@ -43599,17 +43586,113 @@ var TIER = [
 		post: false
 	}
 ];
-const locksLS={
- 2:[['echo',2,[0,3,1,2]]],
- 3:[['rank',3,[6,1,8,3,5]]],
- 4:[['sum',3,[8,13,4,21,6,17,11,9,15],38,3]],
- 5:[['cross',3,[0,1,4,5,7]]],
- 6:[['back',3,[1,7,4,0,5,3,8]]],
- 7:[['grid',4,[3,7,1,5,6,4,9,2,8,5,6,4,7,3,2,8],[0,3,5,6,8,9,11,13,14]]],
- 8:[['slide',3,[1,2,3,4,5,6,7,8,0],[7,4,3,0,1,4,5,8,7,6,3,4,1,2,5,4,7,8,5,2]]],
- 9:[['cross',4,[1,4,5,8,9,10,11]]],
- 10:[['back',3,[6,2,4,7,0,3,5,1]],['cross',4,[2,6,7,8,9,10,11]]]
-};
+// The panel reset/replay button reuses these rows; only a new attempt re-rolls them.
+function loadAnswerLS(v,goal=38){
+ let one=null;
+ for(let i=0;i<v.length;i++)for(let j=i+1;j<v.length;j++)for(let k=j+1;k<v.length;k++){
+  if(v[i]+v[j]+v[k]!==goal)continue;
+  if(one)return null;
+  one=[i,j,k];
+ }
+ return one;
+}
+function hintSumLS(a){
+ if(a.kind!=='sum')return '';
+ const choice=loadAnswerLS(a.values,a.target);
+ return choice?choice.map(i=>a.values[i]).join(' + ')+' = '+a.target:'세 칸의 합계를 38로 맞추세요.';
+}
+function rollLockLS(stage,rng){
+ const ids=n=>Array.from({length:n},(_,i)=>i), pick=(n,k)=>rng.shuffle(ids(n)).slice(0,k);
+ const bits=a=>a.reduce((m,i)=>m|(1<<i),0);
+ const reverse=n=>['back',3,pick(9,n)];
+ function load(){
+  const pool=ids(18).map(i=>i+4);
+  for(let t=0;t<192;t++){
+   const v=rng.shuffle(pool).slice(0,9);
+   if(loadAnswerLS(v))return ['sum',3,v,38,3];
+  }
+  return ['sum',3,rng.shuffle([4,5,8,10,17,18,19,20,21]),38,3];
+ }
+ function matrix(){
+  // Two or three marked squares per line. Make the eight clues jointly unambiguous.
+  const rows=pick(4,4),cols=pick(4,4),flip=rng.int(2);
+  const map=ids(16).map(i=>flip?rows[i%4]*4+cols[i>>2]:rows[i>>2]*4+cols[i%4]);
+  const target=ids(16).filter(i=>[0,3,5,6,8,9,11,13,14].includes(map[i]));
+  const marked=bits(target),pool=ids(9).map(i=>i+1);
+  // One axis has individually unique answers. The other needs at least one cross-check.
+  for(let t=0;t<48;t++){
+   const v=ids(4).flatMap(()=>rng.shuffle(pool).slice(0,4));
+   const ambiguous=(j)=>{
+    const cells=ids(4).map(k=>j<4?j*4+k:k*4+j-4);
+    const sum=mask=>cells.reduce((s,i,k)=>s+((mask>>k&1)?v[i]:0),0);
+    const mask=cells.reduce((m,i,k)=>m|((marked>>i&1)<<k),0),goal=sum(mask);
+    for(let m=0;m<16;m++)if(m!==mask&&sum(m)===goal)return true;
+    return false;
+   };
+   if(![0,1,2,3].some(ambiguous)&&[4,5,6,7].some(ambiguous))return ['grid',4,v,target];
+  }
+  return ['grid',4,map.map(i=>[3,7,1,5,6,4,9,2,8,5,6,4,7,3,2,8][i]),target];
+ }
+ function slide(){
+  const home=[1,2,3,4,5,6,7,8,0],dist=(i,j)=>Math.abs(i%3-j%3)+Math.abs((i/3|0)-(j/3|0));
+  // Every swap raises the Manhattan lower bound by one. The reverse path attains it.
+  for(let t=0;t<48;t++){
+   const tiles=home.slice(),path=[];let z=8;
+   while(path.length<18){
+    const moves=ids(9).filter(i=>dist(i,z)===1&&dist(z,tiles[i]-1)>dist(i,tiles[i]-1));
+    if(!moves.length)break;
+    const j=rng.pick(moves);tiles[z]=tiles[j];tiles[j]=0;z=j;path.push(j);
+   }
+   if(path.length===18)return ['slide',3,home,path];
+  }
+  return ['slide',3,home,Array.from('745214367458743014',Number)];
+ }
+ function relay(){
+  // One representative per 4x4 toggle pattern whose minimum solution is seven presses.
+  // Enumerated over all 2^16 press sets, grouping by XOR of their cross masks.
+  const plans=[0x4fa0,0x5cb0,0x4cf0,0x3760,0x23f0,0xbd80,0xae90,0x4b70,
+   0xadc0,0x5b30,0xd650,0x33b0,0x2f50,0xa3d0,0xcb50,0x47d0,
+   0x3da0,0x2eb0,0xdb10,0x5790,0x2de0,0x3f10,0xb390,0x5670,
+   0xce60,0xcf80,0xdc90,0xa6e0,0xccd0,0xb6a0,0xb740,0xde20];
+  const m=rng.pick(plans),keys=ids(16).filter(i=>m>>i&1);
+  const diff=keys.reduce((s,i)=>s^crossMask(4,i),0);
+  let goal=0x69c3;
+  for(let t=0;t<24;t++){
+   const a=bits(pick(16,8)),lit=bitTotal(a^diff);
+   if(lit>=4&&lit<=12){goal=a;break}
+  }
+  return ['cross',4,keys,null,null,goal];
+ }
+ switch(stage){
+  case 2:return [['echo',2,pick(4,4)]];
+  case 3:return [['rank',3,pick(9,5)]];
+  case 4:return [load()];
+  case 5:{
+   const keys=pick(9,5).sort((a,b)=>a-b);
+   return [['cross',3,keys,null,null,0x1ff]];
+  }
+  case 6:return [reverse(7)];
+  case 7:return [matrix()];
+  case 8:return [slide()];
+  case 9:return [relay()];
+  case 10:return [reverse(8),relay()];
+  default:return [];
+ }
+}
+function lockKeyLS(rows){
+ return rows.map(([kind,n,values,target])=>{
+  if(kind==='slide'){
+   const tiles=values.slice();
+   for(const i of target){tiles[tiles.indexOf(0)]=tiles[i];tiles[i]=0}
+   return tiles.join('');
+  }
+  if(kind==='grid')return target.join(',');
+  if(kind==='sum')return (loadAnswerLS(values,target)||[]).join(',');
+  if(kind==='cross')return String(values.reduce((m,i)=>m^crossMask(n,i),0));
+  return values.join(',');
+ }).join('|');
+}
+
 const lockNames={echo:'ECHO',rank:'UV INDEX',sum:'LOAD',cross:'RELAY',back:'REVERSE',grid:'MATRIX',slide:'SHIFT'};
 const lockHelp={echo:'불이 켜진 순서대로 누르세요',rank:'UV로 1부터 순서대로 찾아 입력',sum:'세 칸을 골라 합계 38 만들기',cross:'누른 칸과 상하좌우가 반전됩니다',back:'점등 순서를 거꾸로 입력하세요',grid:'각 행과 열의 합을 UV 숫자에 맞추세요',slide:'빈칸 옆 숫자를 눌러 1~8로 정렬'};
 function crossMask(n,i){let b=1<<i;for(let j=0;j<n*n;j++)if(Math.abs(i%n-j%n)+Math.abs(Math.floor(i/n)-Math.floor(j/n))===1)b|=1<<j;return b}
@@ -43617,12 +43700,12 @@ function bitTotal(x){let n=0;for(;x;x&=x-1)n++;return n}
 class RelayLock{
  constructor(game){this.g=game;this.round=0;this.errors=0;this.reset()}
  reset(){
- const [kind,n,values,target,count]=locksLS[this.g.stage][this.round];
+ const [kind,n,values,target,count,goal]=this.g.p.locks[this.round];
  Object.assign(this,{kind,n,values,target,count,mask:0,seq:[],tiles:values.slice(),history:[],uv:false,aim:[.5,.5],rev:(this.rev||0)+1,until:0,flash:-1,playAt:null});
  this.scan=['rank','grid'].includes(kind)||this.g.stage>=9&&kind==='cross';
  this.memory=kind==='echo'||kind==='back';
  if(kind==='cross'){
- this.goal=this.scan?(this.g.stage===9?0xa59a:0x69c3):(1<<(n*n))-1;
+ this.goal=goal;
  this.mask=values.reduce((m,i)=>m^crossMask(n,i),this.goal);
  }
  if(kind==='slide')for(const i of target)this.swap(i);
@@ -43659,12 +43742,12 @@ class RelayLock{
  let j=this.tiles.indexOf(0);if(Math.abs(i%3-j%3)+Math.abs(Math.floor(i/3)-Math.floor(j/3))!==1)return;
  this.swap(i);this.history.push(i);ok=this.tiles.every((v,j)=>v===this.values[j])
  }
- if(ok){if(this.round+1<locksLS[this.g.stage].length){this.round++;this.reset()}else this.g.solve('X')}
+ if(ok){if(this.round+1<this.g.p.locks.length){this.round++;this.reset()}else this.g.solve('X')}
  }
  get hint(){
  if(this.scan&&!this.uv)return '왼쪽 작업대의 손전등을 눌러 UV 단서를 찾으세요. 다시 누르면 입력할 수 있어요.';
  if(this.uv)return '빛을 움직여 숨은 표식을 확인하고 손전등을 다시 누르세요.';
- return {echo:'재생을 누르고 점등 순서를 기억하세요.',back:'맨 마지막에 켜진 버튼부터 누르세요. 재생하면 처음부터 다시 볼 수 있어요.',sum:'21 + 13 + 4 = 38',cross:'맨 윗줄부터 맞춰 보세요. 위쪽의 틀린 칸 바로 아래를 누르면 됩니다.',slide:'위쪽 줄을 먼저 1, 2, 3으로 맞추세요. 빈칸은 오른쪽 아래로 보냅니다.'}[this.kind]||'';
+ return {echo:'재생을 누르고 점등 순서를 기억하세요.',back:'맨 마지막에 켜진 버튼부터 누르세요. 재생하면 처음부터 다시 볼 수 있어요.',sum:hintSumLS(this),cross:'맨 윗줄부터 맞춰 보세요. 위쪽의 틀린 칸 바로 아래를 누르면 됩니다.',slide:'위쪽 줄을 먼저 1, 2, 3으로 맞추세요. 빈칸은 오른쪽 아래로 보냅니다.'}[this.kind]||'';
  }
 }
 class FieldKitLS{
@@ -43748,7 +43831,7 @@ class FieldKitLS{
  c.fillStyle='#10191b';c.fillRect(0,0,1000,1240);
  for(let i=0;i<1240;i+=5){c.fillStyle='#0002';c.fillRect(0,i,1000,2)}
  txt(lockNames[k],45,58,50,amber,'left');
- txt('LS / '+num(this.g.stage)+'   '+(a.round+1)+'–'+locksLS[this.g.stage].length,954,56,32,white,'right');
+ txt('LS / '+num(this.g.stage)+'   '+(a.round+1)+'–'+this.g.p.locks.length,954,56,32,white,'right');
  txt(k==='cross'?(a.scan?'UV 표식과 같은 칸만 켜세요':'모든 칸을 켜세요'):lockHelp[k],500,134,41);
  let status=a.memory?(a.busy?'점등 중':a.playAt===null?'재생 버튼을 누르세요':a.seq.length+' / '+a.values.length):k==='rank'?a.seq.length+' / 5':k==='sum'?a.total(-1)+' / 38':k==='cross'?'십자 반전   ·   '+a.history.length+' 회':k==='slide'?'빈칸은 오른쪽 아래': '가로 · 세로 합계';
  const hidden=[];
@@ -45998,7 +46081,7 @@ var hinting = true;
 var seedEl = $("#seed");
 var diffEl = $("#diff");
 /** 한 번 연 가방은 다시 닫지 않는다. 새 판도 열린 채로 바로 시작 */
-const lessons = [{"seed":"LESSON-01","difficulty":"intro","attempt":0,"edges":[],"order":["D","W","R"],"dial":{"n":3,"faces":[["dot","cross","tri","fork","glass","bars","tee","chev"],["half","cross","tee","dot","chev","bars","glass","moon"],["fork","cross","moon","tee","chev","tri","square","dot"]],"ratio":[[1,0,0],[0,1,0],[0,0,1]],"start":[7,4,2],"notch":[0,4,6],"windows":["clear","clear","clear"]},"wave":{"glyphs":["tri","ring","cross","square"],"shapes":[1,0,2,3],"channels":[{"a":0.9409713967703283,"f":0.7960593979805708,"p":0.4050330862682313},{"a":0.68,"f":0.5,"p":0.25},{"a":0.860362473828718,"f":0.6232019573450088,"p":0.7144443960022181},{"a":0.8886043339269235,"f":0.7139279814437032,"p":0.11219201494939626}],"correct":1,"start":{"a":0.45,"f":0.5,"p":0.25},"startGlyph":1,"glyphFrom":null,"feedLine":null},"router":{"sources":[{"r":1,"f":1},{"r":1,"f":0}],"nodes":["cw","half","ccw"],"outs":[{"target":{"r":2,"f":1},"from":null,"via":null},{"target":{"r":3,"f":0},"from":null,"via":null}],"cables":[["s0","n0i"],["n2o","o0"],["s1","n1i"],["n1o","o1"]],"feeds":[null,null]},"plates":{"D":[],"W":[]},"lesson":1,"limit":120},{"seed":"LESSON-02","difficulty":"intro","attempt":0,"edges":[],"order":["D","W","R"],"dial":{"n":3,"faces":[["moon","chev","half","dot","ring","tri","cross","glass"],["fork","chev","square","glass","dot","bars","tri","tee"],["fork","half","chev","dot","ring","bars","glass","moon"]],"ratio":[[1,0,0],[0,1,0],[0,0,1]],"start":[1,5,2],"notch":[6,4,6],"windows":["clear","clear","clear"]},"wave":{"glyphs":["tri","ring","cross","square"],"shapes":[1,0,2,3],"channels":[{"a":0.9295562322018668,"f":0.6436290670186281,"p":0.17405962252989413},{"a":0.68,"f":0.5,"p":0.25},{"a":0.6504147613421083,"f":0.4961939662694931,"p":0.41644041283056143},{"a":0.9212306908564641,"f":0.7884576143696904,"p":0.3049600887298584}],"correct":1,"start":{"a":0.31,"f":0.5,"p":0.25},"startGlyph":0,"glyphFrom":null,"feedLine":null},"router":{"sources":[{"r":1,"f":1},{"r":1,"f":0}],"nodes":["cw","half","ccw"],"outs":[{"target":{"r":2,"f":1},"from":null,"via":null},{"target":{"r":3,"f":0},"from":null,"via":null}],"cables":[["s0","n0i"],["n2o","o0"],["s1","n1i"],["n1o","o1"]],"feeds":[null,null]},"plates":{"D":[],"W":[]},"lesson":2,"limit":300},{"seed":"LESSON-03","difficulty":"intro","attempt":0,"edges":[],"order":["D","W","R"],"dial":{"n":3,"faces":[["tee","fork","moon","chev","square","half","ring","glass"],["chev","dot","moon","tee","ring","cross","square","fork"],["fork","chev","glass","cross","dot","tri","ring","bars"]],"ratio":[[1,0,0],[0,1,0],[0,0,1]],"start":[1,1,7],"notch":[6,0,7],"windows":["clear","clear","clear"]},"wave":{"glyphs":["tri","ring","cross","square"],"shapes":[1,0,2,3],"channels":[{"a":0.3485999279655516,"f":0.523510549776256,"p":0.6748529593087733},{"a":0.68,"f":0.5,"p":0.25},{"a":0.27674059753771874,"f":0.7069181198254227,"p":0.5805821001064032},{"a":0.8894651740789413,"f":0.464792257361114,"p":0.18207944835536183}],"correct":1,"start":{"a":0.39,"f":0.5,"p":0.25},"startGlyph":2,"glyphFrom":null,"feedLine":null},"router":{"sources":[{"r":1,"f":1},{"r":1,"f":0}],"nodes":["cw","half","ccw"],"outs":[{"target":{"r":2,"f":1},"from":null,"via":null},{"target":{"r":3,"f":0},"from":null,"via":null}],"cables":[["s0","n0i"],["n2o","o0"],["s1","n2i"],["n1o","o1"]],"feeds":[null,null]},"plates":{"D":[],"W":[]},"lesson":3,"limit":285},{"seed":"LESSON-04","difficulty":"intro","attempt":0,"edges":[["D","W"]],"order":["D","W","R"],"dial":{"n":3,"faces":[["cross","tri","dot","moon","bars","chev","square","ring"],["tee","tri","square","dot","cross","moon","half","chev"],["glass","square","ring","dot","half","bars","cross","chev"]],"ratio":[[1,1,0],[0,1,0],[0,0,1]],"start":[5,5,0],"notch":[2,1,1],"windows":["clear","clear","clear"]},"wave":{"glyphs":["tri","ring","cross","square"],"shapes":[1,0,2,3],"channels":[{"a":0.34266622448340056,"f":0.17238135747611522,"p":0.3973665974475444},{"a":0.68,"f":0.5,"p":0.25},{"a":0.5270844693062826,"f":0.3256486184895039,"p":0.7514815674535931},{"a":0.6117781702661886,"f":0.6053909914568066,"p":0.6448349743988365}],"correct":1,"start":{"a":0.38,"f":0.32,"p":0.25},"startGlyph":3,"glyphFrom":"D","feedLine":null},"router":{"sources":[{"r":1,"f":1},{"r":1,"f":0}],"nodes":["cw","half","ccw"],"outs":[{"target":{"r":2,"f":1},"from":null,"via":null},{"target":{"r":3,"f":0},"from":null,"via":null}],"cables":[["s0","n0i"],["n2o","o0"],["s1","n2i"],["n1o","o1"]],"feeds":[null,null]},"plates":{"D":[{"to":"W","glyph":"ring"}],"W":[]},"lesson":4,"limit":270},{"seed":"LESSON-05","difficulty":"intro","attempt":0,"edges":[["D","W"],["D","R"],["W","R"]],"order":["D","W","R"],"dial":{"n":3,"faces":[["tee","cross","glass","ring","dot","fork","chev","bars"],["dot","half","moon","square","bars","glass","cross","chev"],["glass","bars","moon","ring","square","chev","dot","half"]],"ratio":[[1,1,0],[0,1,-1],[0,0,1]],"start":[7,0,5],"notch":[3,1,6],"windows":["clear","clear","clear"]},"wave":{"glyphs":["moon","square","tri","bars"],"shapes":[1,0,2,3],"channels":[{"a":0.7320421558106318,"f":0.3806531753391028,"p":0.7037273293919861},{"a":0.8834610452875495,"f":0.4787990247830749,"p":0.24434514914639294},{"a":0.68,"f":0.5,"p":0.25},{"a":0.2794929228257388,"f":0.10063198655843736,"p":0.49035817912779756}],"correct":2,"start":{"a":0.38,"f":0.34,"p":0.42},"startGlyph":3,"glyphFrom":"D","feedLine":null},"router":{"sources":[{"r":1,"f":1},{"r":2,"f":0}],"nodes":["cw","ccw","ccw"],"outs":[{"target":{"r":3,"f":0},"from":"D","via":null},{"target":{"r":0,"f":1},"from":"W","via":null}],"cables":[["n2i","n1o"],["s0","o1"],["n2o","n0i"],["o0","s1"]],"feeds":[null,null]},"plates":{"D":[{"to":"W","glyph":"tri"},{"to":"R","out":0,"flag":{"r":3,"f":0}}],"W":[{"to":"R","out":1,"flag":{"r":0,"f":1}}]},"lesson":5,"limit":255},{"seed":"LS-6-0","difficulty":"normal","attempt":0,"edges":[["D","W"],["R","D"],["R","W"]],"order":["R","D","W"],"dial":{"n":3,"faces":[["moon","half","bars","fork","tee","square","dot","cross"],["cross","half","tee","chev","square","ring","dot","bars"],["bars","fork","chev","square","dot","half","tee","cross"]],"ratio":[[1,1,0],[0,1,-2],[0,0,1]],"start":[3,3,5],"notch":[1,3,7],"windows":["clear","clear","dark"]},"wave":{"glyphs":["glass","dot","square","cross"],"shapes":[3,2,1,0],"channels":[{"a":0.8510316923493519,"f":0.21106663849204788,"p":0.8668529727030546},{"a":0.8864975287346168,"f":0.725616523437202,"p":0.2564412942528725},{"a":0.6628851300803944,"f":0.755298538506031,"p":0.5228363348729909},{"a":0.7452621973352507,"f":0.1576302483677865,"p":0.10617046479135753}],"correct":2,"start":{"a":0.4288422749843448,"f":0.3882702061906457,"p":0.44746145123615866},"startGlyph":3,"glyphFrom":"D","feedLine":1},"router":{"sources":[{"r":2,"f":1},{"r":1,"f":0}],"nodes":["cw","ccw","half","half"],"outs":[{"target":{"r":0,"f":0},"from":null,"via":null},{"target":{"r":0,"f":1},"from":null,"via":null}],"cables":[["s1","n3i"],["n2o","o0"],["n3o","n1i"],["n0i","n0o"],["n1o","o1"]],"feeds":["D","W"]},"plates":{"D":[{"to":"W","glyph":"square"}],"W":[]},"lesson":6,"limit":240},{"seed":"LS-7-12","difficulty":"normal","attempt":0,"edges":[["D","R"],["W","D"],["W","R"]],"order":["W","D","R"],"dial":{"n":3,"faces":[["tri","ring","bars","tee","chev","fork","dot","moon"],["chev","moon","fork","cross","bars","tee","ring","dot"],["moon","tee","chev","dot","fork","square","glass","cross"]],"ratio":[[1,0,0],[-2,1,0],[0,-1,1]],"start":[3,1,1],"notch":[1,2,2],"windows":["sealed","clear","clear"]},"wave":{"glyphs":["chev","tri","dot","fork"],"shapes":[1,3,2,0],"channels":[{"a":0.33513828355353326,"f":0.7270097156986595,"p":0.6751124528329819},{"a":0.4730428033042699,"f":0.26983659714460373,"p":0.25743562400341036},{"a":0.28624400452245025,"f":0.20615417882800102,"p":0.15049017759971323},{"a":0.34054005360230805,"f":0.7112203335389495,"p":0.5346269701421261}],"correct":2,"start":{"a":0.7024375185370445,"f":0.48518969323486094,"p":0.34170393581502145},"startGlyph":0,"glyphFrom":null,"feedLine":null},"router":{"sources":[{"r":0,"f":0},{"r":3,"f":1}],"nodes":["half","cw","ccw","ccw"],"outs":[{"target":{"r":1,"f":0},"from":"W","via":null},{"target":{"r":1,"f":1},"from":"D","via":null}],"cables":[["s0","n0i"],["n3o","n3i"],["o1","n1o"],["s1","o0"],["n1i","n2o"]],"feeds":[null,null]},"plates":{"D":[{"to":"R","out":1,"flag":{"r":1,"f":1}}],"W":[{"to":"D","dial":0,"glyph":"ring"},{"to":"R","out":0,"flag":{"r":1,"f":0}}]},"lesson":7,"limit":225},{"seed":"LS-8-121","difficulty":"normal","attempt":0,"edges":[["W","D"],["R","D"],["R","W"]],"order":["R","W","D"],"dial":{"n":3,"faces":[["chev","fork","bars","tri","ring","square","tee","moon"],["square","tri","ring","chev","dot","cross","bars","glass"],["bars","tri","moon","glass","half","dot","ring","chev"]],"ratio":[[1,0,0],[1,1,0],[0,-2,1]],"start":[4,2,7],"notch":[2,7,3],"windows":["sealed","clear","dark"]},"wave":{"glyphs":["bars","moon","dot","tri"],"shapes":[1,0,2,3],"channels":[{"a":0.4358701042830944,"f":0.5206150647252799,"p":0.377923605022952},{"a":0.7796144626336172,"f":0.5822545045986772,"p":0.4484727600682527},{"a":0.84881750382483,"f":0.17759903892874718,"p":0.5373983305878938},{"a":0.8266118325525894,"f":0.5743316955864429,"p":0.8726189528219402}],"correct":0,"start":{"a":0.5745423904852942,"f":0.3369833938777447,"p":0.7388012300711125},"startGlyph":3,"glyphFrom":null,"feedLine":1},"router":{"sources":[{"r":3,"f":1},{"r":0,"f":0}],"nodes":["ccw","half","cw","cw"],"outs":[{"target":{"r":0,"f":1},"from":null,"via":null},{"target":{"r":3,"f":0},"from":null,"via":null}],"cables":[["s0","o0"],["n1i","s1"],["o1","n1o"],["n2o","n3i"],["n0o","n0i"]],"feeds":["D","W"]},"plates":{"D":[],"W":[{"to":"D","dial":0,"glyph":"bars"}]},"lesson":8,"limit":210},{"seed":"LS-9-27","difficulty":"hard","attempt":0,"edges":[["D","W"],["D","R"],["W","R"]],"order":["D","W","R"],"dial":{"n":4,"faces":[["square","glass","half","ring","chev","dot","tri","bars"],["tee","tri","fork","cross","dot","bars","chev","moon"],["square","moon","tee","cross","dot","ring","tri","bars"],["ring","moon","dot","cross","tee","fork","glass","half"]],"ratio":[[1,1,0,0],[2,1,1,0],[0,2,1,-2],[0,0,2,1]],"start":[3,0,2,7],"notch":[0,4,3,4],"windows":["clear","clear","clear","clear"]},"wave":{"glyphs":["tri","fork","bars","tee"],"shapes":[2,0,3,1],"channels":[{"a":0.6333843960426748,"f":0.20020932555198678,"p":0.9092131563369185},{"a":0.7783048928249627,"f":0.7296030236408114,"p":0.5357029248494655},{"a":0.7596699383109808,"f":0.21563185043632993,"p":0.2329869096633047},{"a":0.8999957087449729,"f":0.6479916481301189,"p":0.39744345637038353}],"correct":1,"start":{"a":0.4333195353159681,"f":0.49579026494175193,"p":0.7021141007263214},"startGlyph":0,"glyphFrom":"D","feedLine":null},"router":{"sources":[{"r":1,"f":1},{"r":0,"f":0}],"nodes":["ccw","ccw","cw","cw","invert"],"outs":[{"target":{"r":3,"f":1},"from":"D","via":"invert"},{"target":{"r":2,"f":0},"from":"W","via":"invert"}],"cables":[["n4o","n0i"],["n2i","s1"],["n3i","s0"],["n4i","n0o"],["o1","n1o"],["n1i","n2o"]],"feeds":[null,null]},"plates":{"D":[{"to":"W","glyph":"fork"},{"to":"R","out":0,"flag":{"r":3,"f":0}}],"W":[{"to":"R","out":1,"flag":{"r":2,"f":1}}]},"lesson":9,"limit":195},{"seed":"LS-10-154","difficulty":"hard","attempt":0,"edges":[["D","R"],["W","D"],["W","R"]],"order":["W","D","R"],"dial":{"n":4,"faces":[["ring","moon","dot","half","square","glass","tri","chev"],["ring","glass","cross","tri","tee","moon","bars","fork"],["tri","half","cross","ring","square","moon","glass","chev"],["glass","chev","half","ring","fork","moon","bars","cross"]],"ratio":[[1,1,0,0],[2,1,2,0],[0,2,1,2],[0,0,1,1]],"start":[2,3,7,4],"notch":[3,6,0,6],"windows":["sealed","clear","clear","clear"]},"wave":{"glyphs":["cross","chev","tee","tri"],"shapes":[1,0,3,2],"channels":[{"a":0.7814260629005729,"f":0.8252763226628304,"p":0.8590396851859987},{"a":0.9067283891839906,"f":0.80675104893744,"p":0.35543085369281474},{"a":0.5353364832000806,"f":0.5607745135203004,"p":0.342853715447709},{"a":0.31043679649010303,"f":0.6419342229142785,"p":0.30831649182364346}],"correct":2,"start":{"a":0.6486846104031428,"f":0.3588398156687618,"p":0.11272676595486701},"startGlyph":0,"glyphFrom":null,"feedLine":null},"router":{"sources":[{"r":1,"f":0},{"r":0,"f":1}],"nodes":["half","half","invert","invert","ccw"],"outs":[{"target":{"r":2,"f":0},"from":"D","via":"ccw"},{"target":{"r":3,"f":1},"from":"W","via":"cw"}],"cables":[["n1o","n0i"],["s0","o1"],["n0o","n4i"],["n3i","s1"],["n2i","n4o"],["n3o","o0"]],"feeds":[null,null]},"plates":{"D":[{"to":"R","out":0,"flag":{"r":3,"f":0}}],"W":[{"to":"D","dial":0,"glyph":"half"},{"to":"R","out":1,"flag":{"r":2,"f":1}}]},"lesson":10,"limit":180}];
+const lessons = [{"seed":"LESSON-01","difficulty":"intro","attempt":0,"edges":[],"order":["D","W","R"],"dial":{"n":3,"faces":[["dot","cross","tri","fork","glass","bars","tee","chev"],["half","cross","tee","dot","chev","bars","glass","moon"],["fork","cross","moon","tee","chev","tri","square","dot"]],"ratio":[[1,0,0],[0,1,0],[0,0,1]],"start":[7,4,2],"notch":[0,4,6],"windows":["clear","clear","clear"]},"wave":{"glyphs":["tri","ring","cross","square"],"shapes":[1,0,2,3],"channels":[{"a":0.9409713967703283,"f":0.7960593979805708,"p":0.4050330862682313},{"a":0.68,"f":0.5,"p":0.25},{"a":0.860362473828718,"f":0.6232019573450088,"p":0.7144443960022181},{"a":0.8886043339269235,"f":0.7139279814437032,"p":0.11219201494939626}],"correct":1,"start":{"a":0.45,"f":0.5,"p":0.25},"startGlyph":1,"glyphFrom":null,"feedLine":null},"router":{"sources":[{"r":1,"f":1},{"r":1,"f":0}],"nodes":["cw","half","ccw"],"outs":[{"target":{"r":2,"f":1},"from":null,"via":null},{"target":{"r":3,"f":0},"from":null,"via":null}],"cables":[["s0","n0i"],["n2o","o0"],["s1","n1i"],["n1o","o1"]],"feeds":[null,null]},"plates":{"D":[],"W":[]},"lesson":1,"limit":90},{"seed":"LESSON-02","difficulty":"intro","attempt":0,"edges":[],"order":["D","W","R"],"dial":{"n":3,"faces":[["moon","chev","half","dot","ring","tri","cross","glass"],["fork","chev","square","glass","dot","bars","tri","tee"],["fork","half","chev","dot","ring","bars","glass","moon"]],"ratio":[[1,0,0],[0,1,0],[0,0,1]],"start":[1,5,2],"notch":[6,4,6],"windows":["clear","clear","clear"]},"wave":{"glyphs":["tri","ring","cross","square"],"shapes":[1,0,2,3],"channels":[{"a":0.9295562322018668,"f":0.6436290670186281,"p":0.17405962252989413},{"a":0.68,"f":0.5,"p":0.25},{"a":0.6504147613421083,"f":0.4961939662694931,"p":0.41644041283056143},{"a":0.9212306908564641,"f":0.7884576143696904,"p":0.3049600887298584}],"correct":1,"start":{"a":0.31,"f":0.5,"p":0.25},"startGlyph":0,"glyphFrom":null,"feedLine":null},"router":{"sources":[{"r":1,"f":1},{"r":1,"f":0}],"nodes":["cw","half","ccw"],"outs":[{"target":{"r":2,"f":1},"from":null,"via":null},{"target":{"r":3,"f":0},"from":null,"via":null}],"cables":[["s0","n0i"],["n2o","o0"],["s1","n1i"],["n1o","o1"]],"feeds":[null,null]},"plates":{"D":[],"W":[]},"lesson":2,"limit":120},{"seed":"LESSON-03","difficulty":"intro","attempt":0,"edges":[],"order":["D","W","R"],"dial":{"n":3,"faces":[["tee","fork","moon","chev","square","half","ring","glass"],["chev","dot","moon","tee","ring","cross","square","fork"],["fork","chev","glass","cross","dot","tri","ring","bars"]],"ratio":[[1,0,0],[0,1,0],[0,0,1]],"start":[1,1,7],"notch":[6,0,7],"windows":["clear","clear","clear"]},"wave":{"glyphs":["tri","ring","cross","square"],"shapes":[1,0,2,3],"channels":[{"a":0.3485999279655516,"f":0.523510549776256,"p":0.6748529593087733},{"a":0.68,"f":0.5,"p":0.25},{"a":0.27674059753771874,"f":0.7069181198254227,"p":0.5805821001064032},{"a":0.8894651740789413,"f":0.464792257361114,"p":0.18207944835536183}],"correct":1,"start":{"a":0.39,"f":0.5,"p":0.25},"startGlyph":2,"glyphFrom":null,"feedLine":null},"router":{"sources":[{"r":1,"f":1},{"r":1,"f":0}],"nodes":["cw","half","ccw"],"outs":[{"target":{"r":2,"f":1},"from":null,"via":null},{"target":{"r":3,"f":0},"from":null,"via":null}],"cables":[["s0","n0i"],["n2o","o0"],["s1","n2i"],["n1o","o1"]],"feeds":[null,null]},"plates":{"D":[],"W":[]},"lesson":3,"limit":150},{"seed":"LESSON-04","difficulty":"intro","attempt":0,"edges":[["D","W"]],"order":["D","W","R"],"dial":{"n":3,"faces":[["cross","tri","dot","moon","bars","chev","square","ring"],["tee","tri","square","dot","cross","moon","half","chev"],["glass","square","ring","dot","half","bars","cross","chev"]],"ratio":[[1,1,0],[0,1,0],[0,0,1]],"start":[5,5,0],"notch":[2,1,1],"windows":["clear","clear","clear"]},"wave":{"glyphs":["tri","ring","cross","square"],"shapes":[1,0,2,3],"channels":[{"a":0.34266622448340056,"f":0.17238135747611522,"p":0.3973665974475444},{"a":0.68,"f":0.5,"p":0.25},{"a":0.5270844693062826,"f":0.3256486184895039,"p":0.7514815674535931},{"a":0.6117781702661886,"f":0.6053909914568066,"p":0.6448349743988365}],"correct":1,"start":{"a":0.38,"f":0.32,"p":0.25},"startGlyph":3,"glyphFrom":"D","feedLine":null},"router":{"sources":[{"r":1,"f":1},{"r":1,"f":0}],"nodes":["cw","half","ccw"],"outs":[{"target":{"r":2,"f":1},"from":null,"via":null},{"target":{"r":3,"f":0},"from":null,"via":null}],"cables":[["s0","n0i"],["n2o","o0"],["s1","n2i"],["n1o","o1"]],"feeds":[null,null]},"plates":{"D":[{"to":"W","glyph":"ring"}],"W":[]},"lesson":4,"limit":180},{"seed":"LESSON-05","difficulty":"intro","attempt":0,"edges":[["D","W"],["D","R"],["W","R"]],"order":["D","W","R"],"dial":{"n":3,"faces":[["tee","cross","glass","ring","dot","fork","chev","bars"],["dot","half","moon","square","bars","glass","cross","chev"],["glass","bars","moon","ring","square","chev","dot","half"]],"ratio":[[1,1,0],[0,1,-1],[0,0,1]],"start":[7,0,5],"notch":[3,1,6],"windows":["clear","clear","clear"]},"wave":{"glyphs":["moon","square","tri","bars"],"shapes":[1,0,2,3],"channels":[{"a":0.7320421558106318,"f":0.3806531753391028,"p":0.7037273293919861},{"a":0.8834610452875495,"f":0.4787990247830749,"p":0.24434514914639294},{"a":0.68,"f":0.5,"p":0.25},{"a":0.2794929228257388,"f":0.10063198655843736,"p":0.49035817912779756}],"correct":2,"start":{"a":0.38,"f":0.34,"p":0.42},"startGlyph":3,"glyphFrom":"D","feedLine":null},"router":{"sources":[{"r":1,"f":1},{"r":2,"f":0}],"nodes":["cw","ccw","ccw"],"outs":[{"target":{"r":3,"f":0},"from":"D","via":null},{"target":{"r":0,"f":1},"from":"W","via":null}],"cables":[["n2i","n1o"],["s0","o1"],["n2o","n0i"],["o0","s1"]],"feeds":[null,null]},"plates":{"D":[{"to":"W","glyph":"tri"},{"to":"R","out":0,"flag":{"r":3,"f":0}}],"W":[{"to":"R","out":1,"flag":{"r":0,"f":1}}]},"lesson":5,"limit":210},{"seed":"LS-6-0","difficulty":"normal","attempt":0,"edges":[["D","W"],["R","D"],["R","W"]],"order":["R","D","W"],"dial":{"n":3,"faces":[["moon","half","bars","fork","tee","square","dot","cross"],["cross","half","tee","chev","square","ring","dot","bars"],["bars","fork","chev","square","dot","half","tee","cross"]],"ratio":[[1,1,0],[0,1,-2],[0,0,1]],"start":[3,3,5],"notch":[1,3,7],"windows":["clear","clear","dark"]},"wave":{"glyphs":["glass","dot","square","cross"],"shapes":[3,2,1,0],"channels":[{"a":0.8510316923493519,"f":0.21106663849204788,"p":0.8668529727030546},{"a":0.8864975287346168,"f":0.725616523437202,"p":0.2564412942528725},{"a":0.6628851300803944,"f":0.755298538506031,"p":0.5228363348729909},{"a":0.7452621973352507,"f":0.1576302483677865,"p":0.10617046479135753}],"correct":2,"start":{"a":0.4288422749843448,"f":0.3882702061906457,"p":0.44746145123615866},"startGlyph":3,"glyphFrom":"D","feedLine":1},"router":{"sources":[{"r":2,"f":1},{"r":1,"f":0}],"nodes":["cw","ccw","half","half"],"outs":[{"target":{"r":0,"f":0},"from":null,"via":null},{"target":{"r":0,"f":1},"from":null,"via":null}],"cables":[["s1","n3i"],["n2o","o0"],["n3o","n1i"],["n0i","n0o"],["n1o","o1"]],"feeds":["D","W"]},"plates":{"D":[{"to":"W","glyph":"square"}],"W":[]},"lesson":6,"limit":210},{"seed":"LS-7-12","difficulty":"normal","attempt":0,"edges":[["D","R"],["W","D"],["W","R"]],"order":["W","D","R"],"dial":{"n":3,"faces":[["tri","ring","bars","tee","chev","fork","dot","moon"],["chev","moon","fork","cross","bars","tee","ring","dot"],["moon","tee","chev","dot","fork","square","glass","cross"]],"ratio":[[1,0,0],[-2,1,0],[0,-1,1]],"start":[3,1,1],"notch":[1,2,2],"windows":["sealed","clear","clear"]},"wave":{"glyphs":["chev","tri","dot","fork"],"shapes":[1,3,2,0],"channels":[{"a":0.33513828355353326,"f":0.7270097156986595,"p":0.6751124528329819},{"a":0.4730428033042699,"f":0.26983659714460373,"p":0.25743562400341036},{"a":0.28624400452245025,"f":0.20615417882800102,"p":0.15049017759971323},{"a":0.34054005360230805,"f":0.7112203335389495,"p":0.5346269701421261}],"correct":2,"start":{"a":0.7024375185370445,"f":0.48518969323486094,"p":0.34170393581502145},"startGlyph":0,"glyphFrom":null,"feedLine":null},"router":{"sources":[{"r":0,"f":0},{"r":3,"f":1}],"nodes":["half","cw","ccw","ccw"],"outs":[{"target":{"r":1,"f":0},"from":"W","via":null},{"target":{"r":1,"f":1},"from":"D","via":null}],"cables":[["s0","n0i"],["n3o","n3i"],["o1","n1o"],["s1","o0"],["n1i","n2o"]],"feeds":[null,null]},"plates":{"D":[{"to":"R","out":1,"flag":{"r":1,"f":1}}],"W":[{"to":"D","dial":0,"glyph":"ring"},{"to":"R","out":0,"flag":{"r":1,"f":0}}]},"lesson":7,"limit":225},{"seed":"LS-8-121","difficulty":"normal","attempt":0,"edges":[["W","D"],["R","D"],["R","W"]],"order":["R","W","D"],"dial":{"n":3,"faces":[["chev","fork","bars","tri","ring","square","tee","moon"],["square","tri","ring","chev","dot","cross","bars","glass"],["bars","tri","moon","glass","half","dot","ring","chev"]],"ratio":[[1,0,0],[1,1,0],[0,-2,1]],"start":[4,2,7],"notch":[2,7,3],"windows":["sealed","clear","dark"]},"wave":{"glyphs":["bars","moon","dot","tri"],"shapes":[1,0,2,3],"channels":[{"a":0.4358701042830944,"f":0.5206150647252799,"p":0.377923605022952},{"a":0.7796144626336172,"f":0.5822545045986772,"p":0.4484727600682527},{"a":0.84881750382483,"f":0.17759903892874718,"p":0.5373983305878938},{"a":0.8266118325525894,"f":0.5743316955864429,"p":0.8726189528219402}],"correct":0,"start":{"a":0.5745423904852942,"f":0.3369833938777447,"p":0.7388012300711125},"startGlyph":3,"glyphFrom":null,"feedLine":1},"router":{"sources":[{"r":3,"f":1},{"r":0,"f":0}],"nodes":["ccw","half","cw","cw"],"outs":[{"target":{"r":0,"f":1},"from":null,"via":null},{"target":{"r":3,"f":0},"from":null,"via":null}],"cables":[["s0","o0"],["n1i","s1"],["o1","n1o"],["n2o","n3i"],["n0o","n0i"]],"feeds":["D","W"]},"plates":{"D":[],"W":[{"to":"D","dial":0,"glyph":"bars"}]},"lesson":8,"limit":210},{"seed":"LS-9-27","difficulty":"hard","attempt":0,"edges":[["D","W"],["D","R"],["W","R"]],"order":["D","W","R"],"dial":{"n":4,"faces":[["square","glass","half","ring","chev","dot","tri","bars"],["tee","tri","fork","cross","dot","bars","chev","moon"],["square","moon","tee","cross","dot","ring","tri","bars"],["ring","moon","dot","cross","tee","fork","glass","half"]],"ratio":[[1,1,0,0],[2,1,1,0],[0,2,1,-2],[0,0,2,1]],"start":[3,0,2,7],"notch":[0,4,3,4],"windows":["clear","clear","clear","clear"]},"wave":{"glyphs":["tri","fork","bars","tee"],"shapes":[2,0,3,1],"channels":[{"a":0.6333843960426748,"f":0.20020932555198678,"p":0.9092131563369185},{"a":0.7783048928249627,"f":0.7296030236408114,"p":0.5357029248494655},{"a":0.7596699383109808,"f":0.21563185043632993,"p":0.2329869096633047},{"a":0.8999957087449729,"f":0.6479916481301189,"p":0.39744345637038353}],"correct":1,"start":{"a":0.4333195353159681,"f":0.49579026494175193,"p":0.7021141007263214},"startGlyph":0,"glyphFrom":"D","feedLine":null},"router":{"sources":[{"r":1,"f":1},{"r":0,"f":0}],"nodes":["ccw","ccw","cw","cw","invert"],"outs":[{"target":{"r":3,"f":1},"from":"D","via":"invert"},{"target":{"r":2,"f":0},"from":"W","via":"invert"}],"cables":[["n4o","n0i"],["n2i","s1"],["n3i","s0"],["n4i","n0o"],["o1","n1o"],["n1i","n2o"]],"feeds":[null,null]},"plates":{"D":[{"to":"W","glyph":"fork"},{"to":"R","out":0,"flag":{"r":3,"f":0}}],"W":[{"to":"R","out":1,"flag":{"r":2,"f":1}}]},"lesson":9,"limit":195},{"seed":"LS-10-154","difficulty":"hard","attempt":0,"edges":[["D","R"],["W","D"],["W","R"]],"order":["W","D","R"],"dial":{"n":4,"faces":[["ring","moon","dot","half","square","glass","tri","chev"],["ring","glass","cross","tri","tee","moon","bars","fork"],["tri","half","cross","ring","square","moon","glass","chev"],["glass","chev","half","ring","fork","moon","bars","cross"]],"ratio":[[1,1,0,0],[2,1,2,0],[0,2,1,2],[0,0,1,1]],"start":[2,3,7,4],"notch":[3,6,0,6],"windows":["sealed","clear","clear","clear"]},"wave":{"glyphs":["cross","chev","tee","tri"],"shapes":[1,0,3,2],"channels":[{"a":0.7814260629005729,"f":0.8252763226628304,"p":0.8590396851859987},{"a":0.9067283891839906,"f":0.80675104893744,"p":0.35543085369281474},{"a":0.5353364832000806,"f":0.5607745135203004,"p":0.342853715447709},{"a":0.31043679649010303,"f":0.6419342229142785,"p":0.30831649182364346}],"correct":2,"start":{"a":0.6486846104031428,"f":0.3588398156687618,"p":0.11272676595486701},"startGlyph":0,"glyphFrom":null,"feedLine":null},"router":{"sources":[{"r":1,"f":0},{"r":0,"f":1}],"nodes":["half","half","invert","invert","ccw"],"outs":[{"target":{"r":2,"f":0},"from":"D","via":"ccw"},{"target":{"r":3,"f":1},"from":"W","via":"cw"}],"cables":[["n1o","n0i"],["s0","o1"],["n0o","n4i"],["n3i","s1"],["n2i","n4o"],["n3o","o0"]],"feeds":[null,null]},"plates":{"D":[{"to":"R","out":0,"flag":{"r":3,"f":0}}],"W":[{"to":"D","dial":0,"glyph":"half"},{"to":"R","out":1,"flag":{"r":2,"f":1}}]},"lesson":10,"limit":180}];
 let previewing=false;
 const missions=[
  ['빠른 연습','DWRC','한 번씩 조작해 레버를 당기세요.'],
@@ -46012,6 +46095,124 @@ const missions=[
  ['잔상','XDWRC','UV로 표식을 찾고 16칸의 반전 회로에 복원하세요.'],
  ['라스트 세컨드','XWDRC','역순 기억과 UV 반전 회로를 연속으로 풀고 모든 장치를 해제하세요.']
 ];
+// Keep the dependency graph and effort of each mission, change the actual solution.
+const previousLS = new Map();
+function rollDialLS(d, rng, prev) {
+ const need=d.start.map((s,i)=>mod(-s-d.notch[i],8));
+ const plan=dialSolutions(d.ratio,need).best;
+ // The calibrated ratio matrices are invertible. A permutation and sign change
+ // preserve the unique answer's length while changing which way to turn.
+ const candidates=[];
+ function add(prefix,rest){
+  if(!rest.length){
+   const off=dialX({...d,start:need.map(()=>0)},prefix).map(x=>mod(x,8));
+   if(off.every(Boolean)&&off.join()!==prev)candidates.push(off);
+   return;
+  }
+  for(const v of new Set(rest)){
+   const more=rest.slice();more.splice(rest.indexOf(v),1);
+   for(const k of v===4||v===0?[v]:[v,-v])add([...prefix,k],more);
+  }
+ }
+ add([],plan.map(Math.abs));
+ const off=rng.pick(candidates);
+ d.faces=d.faces.map(f=>rng.shuffle(f));
+ d.notch=d.notch.map(()=>rng.int(8));
+ d.start=d.notch.map((t,i)=>mod(-t-off[i],8));
+ return off.join();
+}
+function rollWaveLS(w,n,rng,prev){
+ const slots=[0,1,2,3];
+ w.correct=rng.pick(slots.filter(i=>i!==prev?.slot));
+ w.startGlyph=rng.pick(slots.filter(i=>i!==w.correct));
+ w.glyphs=rng.shuffle(w.glyphs);
+ if(w.glyphs[w.correct]===prev?.glyph){
+  const a=w.startGlyph,b=w.correct;
+  [w.glyphs[a],w.glyphs[b]]=[w.glyphs[b],w.glyphs[a]];
+ }
+ w.shapes=rng.shuffle(w.shapes);
+ const links=waveLinks[n], digits=()=>[3+rng.int(6),2+rng.int(7),1+rng.int(9)];
+ const knobs=(v,units)=>Object.fromEntries(waveKeys.map((k,i)=>[k,v[i]/units]));
+
+ let target, start, delta;
+ if(links){
+  // The 11-stop linkage maps these offsets bijectively to the initial knobs.
+  const distance={6:[2,2,2],7:[3,2,3],8:[3,4,3],9:[4,4,4],10:[5,4,5]}[n];
+  const choices=[];
+  for(let i=0;i<8;i++){
+   const v=rng.shuffle(distance).map((d,j)=>i>>j&1?d:-d);
+   if(v.join()!==prev?.delta)choices.push(v);
+  }
+  delta=rng.pick(choices);
+  target=digits();
+  if(target.join()===prev?.target)target[0]=target[0]===8?7:target[0]+1;
+  start=delta.reduce((v,d,i)=>tuneStep(v,i,d,links),target);
+ }else{
+  // First solo waveform uses just two knobs. Later missions include phase.
+  const mag=n===2?[16,22,0]:n===4?[35,27,19]:[30,24,23];
+  delta=mag.map(x=>x?(x+rng.int(7))*rng.pick([1,-1]):0);
+  if(delta.join()===prev?.delta)delta[0]*=-1;
+  target=delta.map((v,i)=>(i===0?34:23)+rng.int(22));
+  target=target.map((v,i)=>delta[i]<0?100-v:v);
+  if(target.join()===prev?.target)target[0]++;
+  start=target.map((v,i)=>v+delta[i]);
+ }
+ const scale=links?10:100;
+ w.start=knobs(start,scale);
+ // Keep other channels distinct from the parked knobs to avoid a false
+ // rejection while a player is still looking at a different panel.
+ w.channels=slots.map(i=>{
+  if(i===w.correct)return knobs(target,scale);
+  const channel=knobs(digits(),10);
+  if(Math.abs(channel.a-w.start.a)<.21)channel.a=w.start.a>.55?.3:.8;
+  return channel;
+ });
+ return {slot:w.correct,glyph:w.glyphs[w.correct],delta:delta.join(),target:target.join()};
+}
+function rollRouterLS(r,rng,prev){
+ // A bijection of nodes, sources and sinks preserves both minimum rewires and
+ // alternate solutions. Change source→sink parity to exclude prior routes.
+ const flip=rng.int(2),parity=prev?prev.parity^1:rng.int(2),outFlip=flip^parity;
+ const perm=rng.shuffle(r.nodes.map((_,i)=>i));
+ const turn=prev?(prev.turn+1+rng.int(3))%4:rng.int(4),solid=rng.int(2);
+ const flag=x=>({r:(x.r+turn)%4,f:x.f^solid});
+ const remap=s=>s[0]==='s'?'s'+(nodeOf(s)^flip):s[0]==='o'?'o'+(nodeOf(s)^outFlip):'n'+perm[nodeOf(s)]+s.at(-1);
+ const nodes=r.nodes.slice();nodes.forEach((op,i)=>r.nodes[perm[i]]=op);
+ r.sources=[0,1].map(i=>flag(r.sources[i^flip]));
+ r.outs=[0,1].map(i=>({...r.outs[i],target:flag(r.outs[i^outFlip].target)}));
+ r.cables=rng.shuffle(r.cables.map(c=>c.map(remap)));
+ return {parity,turn};
+}
+function rebuildCluesLS(p){
+ const {dial:d,wave:w,router:r}=p;
+ for(const c of [...p.plates.D,...p.plates.W]){
+  if(c.to==='W')c.glyph=w.glyphs[w.correct];
+  if(c.to==='D')c.glyph=d.faces[c.dial][d.notch[c.dial]];
+  if(c.to==='R'){
+   const o=r.outs[c.out],inverse={cw:'ccw',ccw:'cw',half:'half',invert:'invert'};
+   c.flag=o.via?applyOp(inverse[o.via],o.target):o.target;
+  }
+ }
+}
+function missionLS(n,seed){
+ const p=structuredClone(lessons[n-1]);
+ if(n===1)return p;
+ p.seed=seed;
+ const rng=makeRng(n+'|'+seed),mods=missions[n-1][1],prev=previousLS.get(n);
+ const now={};
+ for(let tries=0;tries<48;tries++){
+  p.locks=rollLockLS(n,rng);
+  now.locks=lockKeyLS(p.locks).split('|');
+  if(!now.locks.some((key,i)=>key===prev?.locks[i]))break;
+ }
+ if(mods.includes('D'))now.dial=rollDialLS(p.dial,rng,prev?.dial);
+ if(mods.includes('W'))now.wave=rollWaveLS(p.wave,n,rng,prev?.wave);
+ if(mods.includes('R'))now.router=rollRouterLS(p.router,rng,prev?.router);
+ rebuildCluesLS(p);
+ if(!previewing)previousLS.set(n,now);
+ return p;
+}
+
 const num=n=>String(n).padStart(2,'0');
 const titleOf=n=>missions[Math.min(n,10)-1]?.[0]||'자유 플레이';
 const storageName='lastsecond.timed.v2';
@@ -46051,9 +46252,9 @@ function updateBadge(g){
  if($('#route').textContent!==line)$('#route').textContent=line;
  $('#route').hidden=!line||!world.live||g.phase!=='playing';
 }
-function playStage(n,seed){
+function playStage(n){
  const level=lessons[n-1];
- return start(level.seed,level.difficulty,world.box.opened,n);
+ return start(n===1?level.seed:newSeed(),level.difficulty,world.box.opened,n);
 }
 const picker=$('#picker');
 function openStages(){
@@ -46062,6 +46263,7 @@ function openStages(){
  const prior=world.paused;
  world.paused=true;
  picker.onclose=()=>{if(!picker.changing)setPause(prior);picker.changing=false};
+ $('#restart').textContent=game.stage>1?'새 퍼즐로 재도전':'현재 판 다시 시작';
  $('#choices').replaceChildren();
  missions.forEach(([label,mods,desc],i)=>{
    const n=i+1;
@@ -46078,7 +46280,7 @@ $('#levels').onclick=openStages;
 $('#exitPicker').onclick=()=>picker.close();
 $('#free').onclick=()=>{picker.changing=true;picker.close();start(newSeed(),diffEl.value)};
 $('#restart').onclick=()=>{picker.changing=true;picker.close();retryGame()};
-function retryGame(){return game.stage?playStage(game.stage,game.p.seed):start(game.p.seed,game.p.difficulty)}
+function retryGame(){return game.stage?playStage(game.stage):start(game.p.seed,game.p.difficulty)}
 
 async function start(seed,diff,keepOpen=world.box.opened,stage=0){
     world.paused=true;
@@ -46089,7 +46291,7 @@ async function start(seed,diff,keepOpen=world.box.opened,stage=0){
 	seed = seed.trim() || newSeed();
 	seedEl.value = seed;
 	diffEl.value = diff==='intro'?'normal':diff;
-	const puzzle=stage && stage<=10 ? structuredClone(lessons[stage-1]) : (await make(seed,diff)).puzzle;
+	const puzzle=stage && stage<=10 ? missionLS(stage,seed) : (await make(seed,diff)).puzzle;
 	if (my !== run) return;
 	sfx.reset();
     $("#playShot").hidden=true;
@@ -46212,8 +46414,8 @@ function finish(g) {
         }
         $("#end strong").textContent=ok?(g.stage===10?(doneStages.size===10?"전 스테이지 완료":"마지막 임무 완료"):"STAGE "+num(g.stage)+" 완료")+" · "+clock(g.timeLeft)+" 남음":"STAGE "+num(g.stage)+" 시간 초과";
     }
-    $("#again").textContent=g.stage&&!ok?"스테이지 선택":"다시 시작";
-    $("#fresh").textContent=g.stage?(ok?(g.stage===10?"스테이지 선택":g.stage===1?"첫 임무 시작  ›":"다음 스테이지  ›"):"재도전"):"새 장치";
+    $("#again").textContent=g.stage&&!ok?"스테이지 선택":g.stage>1?"새 퍼즐로 재도전":"다시 시작";
+    $("#fresh").textContent=g.stage?(ok?(g.stage===10?"스테이지 선택":g.stage===1?"첫 임무 시작  ›":"다음 스테이지  ›"):g.stage>1?"새 퍼즐로 재도전":"재도전"):"새 장치";
     $("#end").className = ok ? "" : "fail";
 	$("#end").hidden = false;
 	$("#tip").hidden = true;
