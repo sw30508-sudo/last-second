@@ -125,6 +125,27 @@ var DIFF = {
 		nudge: false
 	}
 };
+// Steps are reversible on the 11 printed dial positions, including across zero.
+const waveKeys=['a','f','p'];
+const waveLinks={6:[0,3,0],7:[2,-3,0],8:[-2,0,1],9:[2,3,1],10:[-3,-1,2]};
+function tuneStep(q,i,d,links){
+ const v=q.slice(),j=links[i];
+ v[i]=mod(v[i]+d,11);
+ if(j)v[Math.abs(j)-1]=mod(v[Math.abs(j)-1]+Math.sign(j)*d,11);
+ return v;
+}
+function tunePath(g){
+ const cur=waveKeys.map(k=>Math.round(10*g.knobs[k])),dst=waveKeys.map(k=>Math.round(10*g.p.wave.channels[g.glyph][k]));
+ const id=v=>v[0]*121+v[1]*11+v[2],end=id(dst),seen=new Set([id(cur)]),queue=[[cur,[]]];
+ for(let t=0;t<queue.length;t++){
+  const [v,path]=queue[t];if(id(v)===end)return path;
+  for(let i=0;i<3;i++)for(const d of [1,-1]){
+   const u=tuneStep(v,i,d,g.links),key=id(u);
+   if(!seen.has(key)){seen.add(key);queue.push([u,[...path,[i,d]]])}
+  }
+ }
+ throw Error('Unreachable tuning');
+}
 var WAVE = {
 	samples: 96,
 	tolHeight: .07,
@@ -325,6 +346,20 @@ var Game = class {
 		this.cables = p.router.cables.map((c) => [...c]);
 		this.net = this.flow();
         this.stage=p.lesson||0;
+        this.links=waveLinks[this.stage];
+        const w=p.wave;
+        if(this.stage===2)w.channels[w.correct]={a:.42,f:.72,p:.25};
+        if(this.stage===4)w.channels[w.correct]={a:.83,f:.62,p:.47};
+        if(this.links){
+          for(const k of waveKeys){
+            this.knobs[k]=Math.round(this.knobs[k]*10)/10;
+            for(const ch of w.channels)ch[k]=Math.round(ch[k]*10)/10;
+          }
+          const offset={6:[2,-2,2],7:[3,-2,3],8:[-3,4,-3],9:[4,4,4],10:[-5,4,5]}[this.stage];
+          let v=waveKeys.map(k=>Math.round(10*w.channels[w.correct][k]));
+          offset.forEach((d,i)=>v=tuneStep(v,i,d,this.links));
+          waveKeys.forEach((k,i)=>this.knobs[k]=v[i]/10);
+        }
         if(p.lesson>1){
             this.lock=new RelayLock(this);
             for(const m of 'DWR')if(!missions[p.lesson-1][1].includes(m)){this.solved[m]=true;this.solvedAt[m]=-1;}
@@ -367,7 +402,8 @@ var Game = class {
 	}
 	waveError() {
 		const r = this.refTrace();
-		return r ? mismatch(r, this.liveTrace()) : null;
+		if(r&&this.links)return waveKeys.every(k=>this.knobs[k]===this.p.wave.channels[this.glyph][k])?0:2;
+        return r ? mismatch(r, this.liveTrace()) : null;
 	}
 	/** 지금 가진 단서와 전원으로 이 장치를 풀 수 있는가. 조명 안내에만 쓴다 */
 	ready(m) {
@@ -410,7 +446,13 @@ var Game = class {
 				return true;
 			case "knob":
 				if (this.solved.W) return false;
-				this.knobs[a.k] = Math.min(1, Math.max(0, a.v));
+				if(this.links){
+                    const i=waveKeys.indexOf(a.k),delta=Math.round((a.v-this.knobs[a.k])*10);
+                    if(!delta)return true;
+                    const v=tuneStep(waveKeys.map(k=>Math.round(10*this.knobs[k])),i,delta,this.links);
+                    waveKeys.forEach((k,j)=>this.knobs[k]=v[j]/10);
+                    this.hold=0;
+                }else this.knobs[a.k] = Math.min(1, Math.max(0, a.v));
 				return true;
 			case "glyph":
 				if (this.solved.W) return false;
@@ -42851,9 +42893,18 @@ var Wave3D = class {
 			});
 		} else {
 			const ref = g.refTrace(), jig = g.reject > 0 ? Math.sin(time * 60) * .25 * g.reject : 0;
-			if (ref) line(ref, "#1f8a48", 20);
+			if (ref) line(ref, "#1f8a48", g.links?13:20);
 			else line(Array.from({ length: 90 }, (_, i) => .55 * Math.sin(i * 12.9898 + Math.floor(time * 14) * 78.233) * Math.sin(i * 3.1 + time)), "#175c31", 3);
 			line(g.liveTrace().map((v, i) => v + jig * Math.sin(i)), "#c4ffd6", 6);
+            if(g.links){
+                c.save();c.fillStyle="#03150e";c.fillRect(0,0,CW,49);
+                c.textAlign="center";c.font="bold 32px monospace";
+                const sym=["L","M","R"];
+                g.links.forEach((j,i)=>{
+                    c.fillStyle="#baffca";c.fillText(sym[i]+" "+String(Math.round(g.knobs[waveKeys[i]]*10)).padStart(2,"0"),79+246*i,37);
+                    if(j){c.fillStyle=j>0?"#6cf4ab":"#ffbf70";c.fillText("→"+(j>0?"+":"−")+sym[Math.abs(j)-1],182+246*i,37)}
+                });c.restore();
+            }
 		}
 		c.setTransform(1, 0, 0, 1, 0, 0);
 		c.fillStyle = "rgba(0,0,0,.26)";
@@ -44138,7 +44189,7 @@ var World = class {
 				const p = this.plane(e, o, y);
 				return Math.atan2(p.x - s.x, -(p.z - s.z));
 			};
-			let last = ang(e0);
+			let last = ang(e0), residual=0;
 			return {
 				kind: c,
 				move: (e) => {
@@ -44152,8 +44203,12 @@ var World = class {
 						i,
 						by: d * 8 / (2 * Math.PI)
 					});
-					else g.dispatch({
-						t: "knob",
+					else if(g.links){
+                        residual+=d*10/(1.5*Math.PI);
+                        const steps=Math.round(residual);
+                        if(steps){residual-=steps;g.dispatch({t:"knob",k,v:g.knobs[k]+steps/10})}
+                    }else g.dispatch({
+                        t: "knob",
 						k,
 						v: g.knobs[k] + d / (1.5 * Math.PI)
 					});
@@ -44449,7 +44504,7 @@ const missions=[
  ['보이지 않는 번호','XRC','UV 손전등으로 번호를 찾고 회로를 연결하세요.'],
  ['부하 분배','XDWC','세 수의 합을 맞추고 다이얼에서 파형 단서를 얻으세요.'],
  ['연쇄 점등','XDWRC','십자 반전으로 9개 램프를 켜세요.'],
- ['역재생','XRDWC','일곱 번의 점등을 거꾸로 입력한 뒤 전원을 복구하세요.'],
+ ['역재생','XRDWC','역순 입력 후 연동 노브로 파형을 맞추세요.'],
  ['암실','XWDRC','UV로 찾은 가로와 세로의 합계를 동시에 맞추세요.'],
  ['밀폐 회로','XRWDC','빈칸을 이용해 여덟 개의 번호판을 순서대로 정렬하세요.'],
  ['잔상','XDWRC','UV로 표식을 찾고 16칸의 반전 회로에 복원하세요.'],
@@ -44571,6 +44626,20 @@ function guide(g) {
         $("#tip").hidden=!world.live||!txt;
         if(txt!==key){key=txt;tip(txt)}
         return;
+    }
+    if(g.links&&goalOf(g)==="W"&&world.live){
+        world.nudge=null;
+        const id='sync'+[g.stage,g.glyph,...Object.values(g.knobs),hinting,g.reject>0].join('/');
+        $("#tip").hidden=false;
+        if(key===id)return;
+        key=id;
+        const info="노브 연동　+ 같은 방향　− 반대 방향　·　10 다음은 0";
+        if(!hinting){tip(info);return}
+        if(g.glyph!==g.p.wave.correct){tip(say(g,{t:"glyph",g:g.p.wave.correct}),info);return}
+        const path=tunePath(g);
+        if(!path.length){tip("두 선이 겹쳤어요. 1.5초 유지하세요.");return}
+        const [i,d]=path[0];
+        tip(["왼쪽","가운데","오른쪽"][i]+" 노브를 "+(d>0?"시계":"반시계")+" 방향으로 한 칸 돌리세요.",info);return
     }
     if(g.p.lesson && !hinting){
         world.nudge=null;
